@@ -105,7 +105,7 @@ export function ProductCard({ product: p, to, priority = false, first = false })
       className="pcard"
       to={to}
       viewTransition
-      aria-label={`${p.name}, tamanho ${p.size}, ${money(p.price)}`}
+      aria-label={`${p.name}, tamanho ${p.size}, ${money(p.price)}${p.reserved ? ', reservada' : ''}`}
     >
       {/* A primeira dobra carrega adiantada; o resto é preguiçoso.
           `fetchPriority="high"` vai só na PRIMEIRA imagem: marcar várias como
@@ -121,7 +121,9 @@ export function ProductCard({ product: p, to, priority = false, first = false })
         decoding="async"
       />
       <span className="pcard__badge">
-        <Badge tone={p.condition === 'Novo' ? 'success' : 'primary'}>{p.condition}</Badge>
+        {p.reserved
+          ? <Badge tone="accent">Reservada</Badge>
+          : <Badge tone={p.condition === 'Novo' ? 'success' : 'primary'}>{p.condition}</Badge>}
       </span>
       <div className="pcard__body">
         <span className="item__title">{p.name}</span>

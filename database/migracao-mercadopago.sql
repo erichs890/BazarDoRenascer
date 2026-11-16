@@ -14,6 +14,9 @@
 --   * Checkout Pro (página do Mercado Pago): o pedido guarda a preferência
 --     ("pref:<id>") até um pagamento ser aprovado — tentativas recusadas não
 --     cancelam, porque a pessoa pode tentar de novo na mesma página;
+--   * peça de pedido pendente fica "reservada" (products.reserved): aparece na
+--     loja sem poder ser comprada, vira vendida só quando o pagamento confirma
+--     e volta a ficar disponível se o pagamento não sair;
 --   * set_order_status/set_donation_status continuam: o admin ainda pode
 --     resolver na mão qualquer caso.
 --
@@ -34,6 +37,24 @@ CREATE INDEX IF NOT EXISTS donations_provider_ref_idx ON public.donations (provi
 ALTER TABLE public.sales     ADD COLUMN IF NOT EXISTS provider_hold_until timestamptz;
 ALTER TABLE public.donations ADD COLUMN IF NOT EXISTS provider_hold_until timestamptz;
 
+-- Reserva: peça de pedido ainda não pago. Fica visível na loja (status 'sold'
+-- impede a compra; reserved = true diz que ainda não é venda confirmada).
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS reserved boolean NOT NULL DEFAULT false;
+
+-- Peça vendida/reservada continua intocável pelo admin. As funções de
+-- confirmação/cancelamento são a única saída, pela flag de transação.
+CREATE OR REPLACE FUNCTION public.protect_sold_product()
+RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+  IF OLD.status = 'sold' THEN
+    IF TG_OP = 'UPDATE' AND current_setting('app.liberando_peca', true) = 'on' THEN
+      RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'Peça vendida não pode ser alterada ou removida' USING ERRCODE = '42501';
+  END IF;
+  RETURN COALESCE(NEW, OLD);
+END $$;
+
 -- 2. Núcleo de confirmação/cancelamento, compartilhado ---------------------
 -- Admin (set_*_status), webhook (gateway_settle) e expiração (cancel_stale_pix)
 -- passam todos por aqui: a regra de devolver a peça vive num lugar só.
@@ -51,10 +72,14 @@ BEGIN
   GET DIAGNOSTICS n = ROW_COUNT;
   IF n = 0 THEN RAISE EXCEPTION 'Pedido não encontrado ou já resolvido' USING ERRCODE = 'P0001'; END IF;
 
-  -- Pix não pago: as peças voltam para a vitrine.
+  PERFORM set_config('app.liberando_peca', 'on', true);  -- true = só nesta transação
   IF p_status = 'cancelled' THEN
-    PERFORM set_config('app.liberando_peca', 'on', true);  -- true = só nesta transação
-    UPDATE public.products SET status = 'available'
+    -- Não pago: as peças voltam para a vitrine.
+    UPDATE public.products SET status = 'available', reserved = false
+     WHERE id IN (SELECT product_id FROM public.sales WHERE order_id = p_order_id);
+  ELSE
+    -- Pago: a reserva vira venda.
+    UPDATE public.products SET reserved = false
      WHERE id IN (SELECT product_id FROM public.sales WHERE order_id = p_order_id);
   END IF;
 END $$;
@@ -275,13 +300,15 @@ BEGIN
     RAISE EXCEPTION 'Endereço de entrega obrigatório' USING ERRCODE = '23514';
   END IF;
 
-  -- "sold" aqui significa RESERVADA até o pagamento resolver.
+  -- Reserva: sai do "disponível" na hora (ninguém paga por uma peça que outra
+  -- pessoa está pagando), mas só vira venda quando o pagamento confirma.
   WITH locked AS (
     SELECT id, price FROM public.products
     WHERE id = ANY(product_ids) AND status = 'available'
     FOR UPDATE SKIP LOCKED
   ), upd AS (
-    UPDATE public.products p SET status = 'sold' FROM locked WHERE p.id = locked.id RETURNING p.id, p.price
+    UPDATE public.products p SET status = 'sold', reserved = true
+      FROM locked WHERE p.id = locked.id RETURNING p.id, p.price
   )
   INSERT INTO public.sales (order_id, product_id, buyer_id, amount, payment, payment_status)
   SELECT oid, id, uid, price, payment, 'pending'::public.payment_status FROM upd;
@@ -308,6 +335,14 @@ BEGIN
           round(amount, 2), payment, 'pending'::public.payment_status)
   RETURNING id INTO did;
   RETURN did;
+END $$;
+
+-- 4c. Pedidos que já estavam pendentes: marca as peças como reservadas ------
+DO $$ BEGIN
+  PERFORM set_config('app.liberando_peca', 'on', true);
+  UPDATE public.products SET reserved = true
+   WHERE NOT reserved
+     AND id IN (SELECT product_id FROM public.sales WHERE payment_status = 'pending');
 END $$;
 
 -- 5. Permissões -----------------------------------------------------------

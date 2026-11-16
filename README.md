@@ -1,399 +1,410 @@
-# Bazar do Renascer — PWA
+# Bazar do Renascer
 
-Bazar beneficente: venda de roupas doadas e doações financeiras diretas.
-Progressive Web App instalável e offline-first, com **backend Supabase**
-(Postgres + Auth + Storage, tudo protegido por Row Level Security).
+App do bazar beneficente: **venda de roupas doadas** e **doações em dinheiro**,
+com pagamento real pelo Mercado Pago (Pix, cartão e boleto).
 
-A vitrine é **pública** — dá para compartilhar o link de uma peça sem exigir
-cadastro. Comprar, doar e administrar exigem login.
+É um **PWA** (instala no celular como app, abre offline) feito em React, com
+**Supabase** no backend (Postgres + Auth + Storage + Edge Functions). Não há
+servidor próprio para manter: o navegador fala direto com o banco, e quem
+decide o que cada pessoa pode ver ou fazer são as regras de segurança do
+próprio Postgres (RLS), não o código do front.
 
-O app React Native/Expo original está preservado em [legacy-rn/](legacy-rn/) como
-referência de paridade. Nada nele é executado pelo build atual.
+---
 
-## Rodando
+## Sumário
+
+- [O que o app faz](#o-que-o-app-faz)
+- [Rodando localmente](#rodando-localmente)
+- [Configuração](#configuração)
+- [Pagamentos](#pagamentos)
+- [Como uma compra acontece](#como-uma-compra-acontece)
+- [Segurança](#segurança)
+- [Estrutura do projeto](#estrutura-do-projeto)
+- [Scripts SQL](#scripts-sql)
+- [PWA e offline](#pwa-e-offline)
+- [Design](#design)
+- [Testes e verificações](#testes-e-verificações)
+- [Pendências](#pendências)
+
+---
+
+## O que o app faz
+
+**Para quem compra ou doa**
+- Vitrine **pública** com busca e filtros (categoria, tamanho, preço). Dá para
+  mandar o link de uma peça no WhatsApp sem a pessoa ter conta.
+- Carrinho que fica salvo no navegador, mesmo offline.
+- Endereço de entrega com **preenchimento pelo CEP** (ViaCEP).
+- Pagamento por **Pix, cartão de crédito (até 3x) ou boleto**, pelo Mercado
+  Pago, com confirmação automática.
+- Doação avulsa, sem precisar comprar nada.
+- Perfil com histórico de compras e doações e o status de cada pagamento.
+
+**Para a administração do bazar**
+- **Painel** com arrecadação do mês, vendas × doações e pagamentos pendentes.
+- Cadastro de peças com foto (convertida para WebP no próprio navegador).
+- Histórico de vendas e doações, com confirmação/cancelamento manual quando
+  necessário.
+- Endereço de entrega liberado **um pedido por vez**: nem o admin consegue
+  listar a base de endereços.
+
+**Detalhes que fazem diferença**
+- Peça é única. Enquanto alguém está pagando, ela aparece na loja como
+  **Reservada** e ninguém mais compra. Confirmado o pagamento, vira vendida;
+  se não for pago, volta sozinha a ficar disponível.
+- O carrinho só esvazia quando o pagamento **confirma**.
+- Modo claro e escuro, tab bar no celular e menu lateral no desktop.
+
+---
+
+## Rodando localmente
+
+Pré-requisito: Node 20+.
 
 ```bash
 npm install
-cp .env.example .env   # preencha com as chaves do seu projeto Supabase
-npm run dev            # http://localhost:5173
-npm run build          # gera dist/ com manifest + service worker
-npm run preview        # serve dist/ — é aqui que o service worker roda
-npm test               # checks de formatação de moeda/data
+cp .env.example .env     # preencha (ver Configuração)
+npm run dev              # http://localhost:5173
 ```
 
-**Primeira vez?** Siga [database/tutorial.md](database/tutorial.md): schema,
-chaves, desligar confirmação de e-mail e promover o primeiro admin. ~15 min.
-
-> O service worker só é gerado no build (`devOptions.enabled: false`). Para
-> testar instalação e offline, use `npm run build && npm run preview`.
-
-## Contas
-
-Não há conta pronta: crie a sua em `/cadastro`. Todo cadastro nasce como
-`user` — a promoção a admin é manual, por SQL (passo 6 do tutorial). É de
-propósito: ninguém vira administrador do bazar sozinho.
-
----
-
-## Por que Vite + React (e não Next.js)
-
-| Critério | Decisão |
+| Comando | O que faz |
 |---|---|
-| **Renderização** | Quase tudo é interativo e autenticado, e o Postgres já responde direto ao navegador. SSR/RSC só somaria um servidor Node para manter. (Se a indexação da vitrine virar prioridade, é aqui que Next/Astro passa a valer.) |
-| **Deploy** | Saída 100% estática: Netlify, Vercel, GitHub Pages, qualquer bucket. Sem runtime. |
-| **Migração** | O `AppContext` e a lógica de negócio vieram do RN quase sem alteração. Next exigiria repensar `'use client'` em tudo. |
-| **PWA** | `vite-plugin-pwa` gera manifest + Workbox em ~30 linhas de config. Nada de service worker escrito à mão. |
-| **Peso** | 148 KB gzip de JS (99 KB são o `supabase-js`), sem Tailwind, sem lib de estado, sem lib de animação. O painel admin sai em chunk separado. |
+| `npm run dev` | Servidor de desenvolvimento |
+| `npm run dev -- --host` | Idem, acessível pelo celular na mesma rede Wi-Fi |
+| `npm run build` | Gera `dist/` com manifest e service worker |
+| `npm run preview` | Serve o `dist/` — é aqui que o PWA/offline funciona de verdade |
+| `npm test` | Testes de formatação, Pix, CEP e da integração com o Mercado Pago |
+| `npm run deploy:pagamentos` | Publica as Edge Functions de pagamento no Supabase |
 
-**Roteamento:** `react-router-dom` v7 — URLs reais (`/produto/p3`, `/carrinho`),
-deep link funcionando, botão voltar do sistema é o histórico do navegador.
-`<Link viewTransition>` usa a View Transitions API nativa onde existe.
+**Primeira vez?** O [tutorial](database/tutorial.md) leva do projeto vazio ao
+app rodando: criar o banco, pegar as chaves, desligar a confirmação de e-mail,
+criar o primeiro admin e ligar o Mercado Pago.
 
-**Estado:** `AppContext` + `useState`, herdado do app RN. A sessão fica com o
-`supabase-js`; o carrinho e um snapshot do catálogo ficam no `localStorage` —
-é isso que faz a vitrine abrir offline com o carrinho intacto. Nenhuma lib de
-estado adicionada.
+### Contas
 
-**Backend:** Supabase — Postgres com RLS, Auth e Storage. Sem servidor próprio
-para manter: o navegador fala direto com o Postgres, e quem decide o que cada
-um pode ver são as *policies*, não o código do front. Ver
-[a seção de backend](#backend-supabase) abaixo.
+Não existe conta pronta: crie a sua em `/cadastro`. Todo cadastro nasce como
+usuário comum. Virar **admin** é manual, por SQL (passo 6 do tutorial) — de
+propósito: ninguém se promove a administrador pelo app.
 
 ---
 
-## Estrutura
+## Configuração
 
-```
-index.html                  meta tags de PWA, theme-color por esquema de cor
-vite.config.js              manifest + estratégias de cache do Workbox
-scripts/gen-icons.py        gera os PNGs do manifest a partir da marca
-public/icons/               192, 512, maskable 512, apple-touch, favicon.svg
-public/robots.txt
-.env.example                modelo das chaves do Supabase (o .env real não é commitado)
-database/
-  schema.sql                tabelas, RPCs, views, RLS, grants, bucket
-  seed.sql                  10 peças de exemplo
-  tutorial.md               do projeto vazio ao app rodando
-  migracao-mercadopago.sql  colunas e funções do gateway, expiração via pg_cron
-supabase/functions/
-  mp-checkout/              cria pedido + página do Checkout Pro
-  mp-pix/                   cria pedido + cobrança Pix no Mercado Pago
-  mp-card/                  cria pedido + cobrança no cartão (token do Brick)
-  mp-webhook/               recebe o aviso de pagamento e confirma o pedido
-  _shared/mercadopago.ts    assinatura, referência, status (testado no `npm test`)
-src/
-  main.jsx                  monta o app e registra o service worker
-  App.jsx                   rotas, guardas de papel, layouts com tab bar
-  store/AppContext.jsx      sessão, catálogo, carrinho, chamadas ao Supabase
-  data/enums.js             categorias/tamanhos/condições — espelham os ENUMs do banco
-  lib/supabase.js           cliente, tradução de erro, adaptadores snake↔camel
-  lib/format.js             money / dateBR / parseAmount (Intl)
-  lib/format.test.js        `npm test`
-  components/
-    AppShell.jsx            Screen (appbar + main), TabBar, OfflineBar, InstallPrompt
-    ui.jsx                  Button, Field, Chips, Badge, KRow, Price, ProductCard, Sheet, Toaster
-    PaymentPicker.jsx       compartilhado por Checkout e Doar
-  pages/
-    Login.jsx  Signup.jsx
-    user/                   Shop, ProductDetail, Cart, Address, Checkout, Payment, Donate, Success, Profile
-    admin/                  Dashboard, Products, ProductForm, Sales, Donations, HistoryPage
-  styles/
-    tokens.css              cor, tipografia fluida, espaço, raio, elevação, movimento
-    base.css                reset, shell, appbar, tab bar, atmosfera, animações
-    components.css          todos os componentes — nenhum hex fora de tokens.css
+### `.env` do front
+
+O `.env` não vai para o git. Tudo aqui é **público por natureza** (acaba no
+navegador de quem usa o app); segredos ficam no Supabase.
+
+| Variável | Para quê |
+|---|---|
+| `VITE_SUPABASE_URL` | Endereço do projeto Supabase (`https://xxxx.supabase.co`) |
+| `VITE_SUPABASE_ANON_KEY` | Chave pública do Supabase — a **Publishable key** (`sb_publishable_...`) ou a **anon** das Legacy API Keys. Nunca a secret/service_role. |
+| `VITE_PAYMENT_GATEWAY` | Modo de pagamento: `mercadopago-pro`, `mercadopago` ou vazio (ver [Pagamentos](#pagamentos)) |
+| `VITE_MP_PUBLIC_KEY` | Public Key do Mercado Pago — só no modo `mercadopago` (formulário de cartão dentro do app) |
+| `VITE_PIX_KEY` / `VITE_PIX_NAME` / `VITE_PIX_CITY` | Só sem gateway: chave Pix para o Pix estático |
+
+Depois de mudar o `.env`, reinicie o `npm run dev`.
+
+### Secrets das Edge Functions (Supabase)
+
+Ficam só no Supabase, nunca no repositório nem no front:
+
+```bash
+npx supabase secrets set MP_ACCESS_TOKEN=...       # obrigatório
+npx supabase secrets set MP_WEBHOOK_SECRET=...     # recomendado: assinatura do webhook
+npx supabase secrets set SITE_URL=https://...      # recomendado em produção (Checkout Pro)
 ```
 
----
-
-## De React Native para web: o que virou o quê
-
-Todas as 15 telas foram portadas. Nenhuma foi cortada.
-
-| React Native | PWA | Como foi traduzido |
-|---|---|---|
-| `LoginScreen` | `/login` | `<form>` real: Enter envia, gerenciador de senha reconhece |
-| `ShopScreen` | `/loja` | `FlatList numColumns={2}` → `grid-template-columns: repeat(auto-fill, minmax(150px,1fr))`: 2/3/4 colunas sem media query |
-| filtros inline | bottom sheet | `<dialog>` nativo — backdrop, ESC e foco preso de graça |
-| `ProductDetailScreen` | `/produto/:id` | URL compartilhável (era só um param de navegação) |
-| `CartScreen` | `/carrinho` | idem |
-| `Alert.alert` (endereço) | bottom sheet | `<dialog>` em vez de alerta do SO |
-| `AddressScreen` | `/endereco` | `autocomplete` de endereço do navegador; foco no primeiro campo inválido |
-| `CheckoutScreen` | `/checkout` | `<Navigate>` se o carrinho esvaziou |
-| `PaymentScreen` | `/pagamento` | dados via `location.state`; recarregar cai fora em vez de quebrar. Copiar Pix/boleto usa `navigator.clipboard` |
-| `SuccessScreen` | `/sucesso` | `navigate(replace)` — voltar não retorna ao pagamento concluído |
-| `DonateScreen` | `/doar` | `role="radiogroup"` nos valores |
-| `ProfileScreen` | `/perfil` | igual |
-| `DashboardScreen` | `/admin` | barras viram `<div role="progressbar">` com `aria-valuenow` |
-| `ProductsScreen` | `/admin/produtos` | `Alert.alert` destrutivo → sheet de confirmação |
-| `ProductFormScreen` | `/admin/produtos/:id` | `<form>` com validação no submit |
-| `SalesScreen` + `DonationsScreen` | `/admin/vendas`, `/admin/doacoes` | eram duas cópias da mesma tela — viraram um `HistoryPage` parametrizado |
-| `@react-navigation` stack + tabs | `react-router` + layouts | tab bar fixa embaixo; fluxos de compra sem tab bar (são etapas, não destinos) |
-| `Ionicons` | `lucide-react` | uma família só, SVG, tree-shaken |
-| `StyleSheet.create` | CSS + custom properties | tokens em `:root`, nenhum hex nos componentes |
-| `Animated` (JS) | CSS `@keyframes` | `animation-delay` escalonado, roda no compositor |
-| `SafeAreaView` | `env(safe-area-inset-*)` | + `viewport-fit=cover` |
-| estado em memória | Supabase + `localStorage` | dados reais no Postgres; carrinho e snapshot do catálogo no navegador para abrir offline |
-| mock `USERS` com senha em texto | Supabase Auth | senha nunca passa perto do nosso banco |
-| — | `/cadastro` | tela nova: o app RN só tinha contas fixas |
+O dinheiro cai na conta Mercado Pago **dona do `MP_ACCESS_TOKEN`**. Para
+receber na conta do bazar, use o token de uma aplicação criada na conta do
+bazar (de preferência no CNPJ).
 
 ---
 
-## PWA: checklist verificado
+## Pagamentos
 
-Medições reais, `npm run build && npm run preview`, Chromium headless.
+Toda cobrança é criada por uma **Edge Function** com o token de quem está
+logado: o pedido sai pelas mesmas regras do banco (reserva atômica, endereço
+obrigatório) e o **valor cobrado é lido do banco**, nunca do navegador. Quem
+marca um pedido como pago é sempre o Mercado Pago, pelo webhook.
 
-### Instalabilidade
-- [x] `manifest.webmanifest` com `name`, `short_name`, `id`, `start_url`, `scope`, `description`, `lang: pt-BR`
-- [x] `display: standalone` (+ `display_override`), `orientation: portrait`
-- [x] Ícones 192 e 512 `purpose: any` + 512 `maskable` (zona segura respeitada)
-- [x] `apple-touch-icon` 180 e `apple-mobile-web-app-*` para iOS
-- [x] `theme_color` / `background_color`; `<meta name="theme-color">` separado para claro e escuro
-- [x] Service worker ativo controlando a página, com handler de fetch
-- [x] Atalhos de app (`shortcuts`): Vitrine e Quero doar
-- [x] `InstallPrompt` usa `beforeinstallprompt` no Chrome/Android e instrui manualmente no iOS
+### Três modos (`VITE_PAYMENT_GATEWAY`)
 
-### Offline
-- [x] Shell precacheado: **25 arquivos, 700 KB** (HTML, JS, CSS, fontes latinas, ícones)
-- [x] Rota profunda offline resolve via `navigateFallback`
-- [x] Aviso de offline aparece no evento `offline` e some no `online`
-- [x] Boot não depende da rede: se o Supabase não responder, o app abre com o
-      último catálogo em cache em vez de travar em tela branca
-- [ ] **Reverificar com o banco ligado**: o teste de rede cortada (vitrine
-      renderizando, carrinho preservado, fotos do cache) foi feito na versão
-      com dados mockados. A estratégia de cache mudou para o Supabase e ainda
-      não foi medida contra o banco real.
-
-**Estratégias por tipo de recurso**
-
-| Recurso | Estratégia | Porquê |
-|---|---|---|
-| HTML, JS, CSS, fontes, ícones | **Precache** (Workbox, versionado por hash) | é o shell; tem que abrir sem rede, sempre |
-| Fotos do bucket | **CacheFirst**, 200 itens / 30 dias | o nome do arquivo é um uuid — o conteúdo nunca muda |
-| REST do Supabase (`/rest/v1/`) | **NetworkFirst**, timeout 5 s, cache 24 h | preço e disponibilidade precisam ser frescos; ficar velho é pior que ficar lento |
-| Auth do Supabase (`/auth/v1/`) | **NetworkOnly** | token servido do cache é falha de segurança, não otimização |
-
-Fontes cirílicas/gregas/vietnamitas ficam fora do precache (`globIgnores`) — pt-BR
-só usa latin, e isso corta ~43 KB da instalação.
-
-### Lighthouse
-
-Medido contra o banco real, mobile, 4G lento + CPU 4×:
-
-| Rota | Performance | Acessibilidade | Boas práticas | SEO |
-|---|---|---|---|---|
-| `/login` | **93** | **100** | **100** | **100** |
-| `/loja` (vitrine) | **73** | **100** | **100** | **100** |
-
-Os 20 pontos de diferença **não são do app** — são das fotos de exemplo. O
-`seed.sql` aponta para `picsum.photos`, e cada foto custa dois saltos:
-
-| Host | Requisições | Bytes | Pior caso |
+| | `mercadopago-pro` — Checkout Pro | `mercadopago` — Transparente | vazio — sem gateway |
 |---|---|---|---|
-| `picsum.photos` (só o redirect) | 8 | 8 KB | 1.144 ms |
-| `fastly.picsum.photos` (a foto) | 8 | 319 KB | 2.370 ms |
-| Supabase (a query) | 2 | 2 KB | 851 ms |
-| O app (JS + CSS + fontes) | 9 | 254 KB | **19 ms** |
+| Onde paga | Página do Mercado Pago, depois volta ao app | Dentro do app | Dentro do app |
+| Formas | Pix, cartão (até 3x), boleto | Pix e cartão (até 3x) | Pix estático; cartão/boleto simulados |
+| Confirmação | Automática (webhook) | Automática (webhook / na hora no cartão) | Manual, pelo admin conferindo o extrato |
+| Precisa de | Access Token | Access Token + Public Key | Chave Pix |
 
-Com peças cadastradas de verdade isso se resolve sozinho: as fotos passam a
-vir do Supabase Storage — mesmo host, já com `preconnect`, sem redirect, e
-convertidas para WebP de 1200px no upload. **Refaça a medição depois de
-cadastrar peças reais**; o número com `picsum` mede o picsum.
+**Transparente** é o mais discreto: a pessoa não sai do site e não precisa de
+conta Mercado Pago. O formulário de cartão é do Mercado Pago (Card Payment
+Brick), com as cores do app; o número do cartão vai do navegador direto para
+eles e vira um token — nunca passa pelo app nem pelo Supabase.
 
-Contraste de cor: **0 problemas** nos dois temas (auditoria do Lighthouse mais
-a verificação dos 16 pares em `tokens.css`).
+**Checkout Pro** é o mais simples de manter e o único com boleto real.
+Em `http://localhost` o Mercado Pago não volta sozinho para o app depois de
+aprovar (só faz isso para `https`): clique em "Voltar ao site".
 
----
-
-### Verificação contra o banco real
-
-Testado com dois usuários criados pela própria API, no projeto de produção.
-
-**Fluxo** — cadastro → trigger criou o profile (`role: user`) → endereço →
-compra pela RPC → peça saiu da vitrine → doação. Também ponta a ponta pela
-interface: login, carrinho, checkout, Pix, tela de sucesso, histórico
-atualizando de 2 para 3 compras. Zero erros de console.
-
-**Tentativas de ataque**, com o token de um usuário comum:
-
-| Tentativa | Resultado |
-|---|---|
-| Promover-se a admin (`PATCH profiles`) | bloqueado — `role` fora do `GRANT` de coluna |
-| Cadastrar peça | bloqueado — RLS de `products` |
-| Ler endereços de outros | `[]` — só enxerga o próprio |
-| Gravar venda direto na tabela | bloqueado — sem `GRANT INSERT` |
-| Ler o histórico de outro usuário | 0 registros |
-| Visitante anônimo lendo `profiles` | 401 |
-| Visitante anônimo lendo a vitrine | 200 — é pública, como projetado |
-
-**Venda dupla**, o teste que mais importa: dois checkouts **simultâneos** na
-mesma peça. Um recebeu `200` com o `order_id`, o outro `400` com "Uma ou mais
-peças não estão mais disponíveis" — e exatamente **uma** venda foi gravada.
-O `FOR UPDATE SKIP LOCKED` faz o que promete.
-
-Ainda não verificado: **upload de foto** (exige uma conta admin) e a
-**releitura das métricas de offline** com fotos vindas do Storage.
-
----
-
-## Backend (Supabase)
-
-Postgres + Auth + Storage, sem servidor próprio no meio. O navegador fala
-direto com o banco; **quem decide o que cada um enxerga são as policies de RLS,
-não o código do front**. Um `curl` com a chave pública esbarra nas mesmas
-regras que o app.
-
-### Modelo
-
-```
-auth.users 1──1 profiles 1──1 addresses
-profiles   1──* sales *──1 products     (product_id UNIQUE: peça vende uma vez)
-profiles   1──* donations               (donor_id NULL = doação anônima)
-```
-
-Views `sales_detail` e `donations_detail` entregam os nomes já resolvidos —
-o front não faz join. Ambas com `security_invoker = true`, ou seja: respeitam
-o RLS de **quem consulta**, não o do dono.
-
-### Quem pode o quê
-
-| | `anon` (visitante) | `user` (logado) | `admin` |
-|---|---|---|---|
-| Catálogo (`products`) | **lê** | lê | lê e escreve |
-| `profiles` | — | o próprio | todos |
-| `addresses` | — | o próprio | **nenhum** (ver abaixo) |
-| `sales` / `donations` | — | o próprio histórico | todos |
-| Fotos do bucket | lê | lê | lê e escreve |
-
-Três decisões que valem explicação:
-
-- **Vitrine pública.** `anon` recebe `GRANT SELECT` só em `products`. É o que
-  permite mandar o link de uma peça no WhatsApp. Todo o resto — pessoas,
-  endereços, dinheiro — exige login.
-- **Nem o admin lê a lista de endereços.** Para despachar um pedido existe a
-  RPC `order_shipping(order_id)`, que devolve **um** endereço, o daquele
-  pedido. Vazamento de base de endereços não acontece porque a base não é
-  legível.
-- **Escrita de venda/doação não existe pelo cliente.** `sales` e `donations`
-  não têm policy de INSERT — de propósito. O único caminho é a RPC
-  `checkout()` / `donate()`, que valida no servidor.
-
-### O que o servidor garante (e o front não precisa)
-
-| Regra | Onde vive |
-|---|---|
-| Peça não vende duas vezes | `sales.product_id UNIQUE` + `FOR UPDATE SKIP LOCKED` no `checkout()` |
-| Compra sem endereço não passa | `checkout()` levanta exceção |
-| Peça vendida não é editada nem apagada | trigger `protect_sold_product` |
-| Ninguém se promove a admin | `GRANT UPDATE (name, phone)` — `role` fora da lista — **mais** o trigger `protect_role` |
-| Preço, CEP, UF, tamanho de texto | `CHECK` nas colunas |
-| Categoria/tamanho/condição inventados | tipos `ENUM` |
-| Foto acima de 3 MB ou tipo errado | limites do bucket (o cliente também valida, por conveniência) |
-
-Duas barreiras para a promoção a admin não é exagero: o grant de coluna
-impede pela API, o trigger impede mesmo que alguém erre um grant depois.
-
-**Armadilha que custou caro:** nunca levante `RAISE EXCEPTION` com `ERRCODE
-40001` (serialization_failure) ou `40P01` (deadlock) numa RPC. O PostgREST
-trata esses códigos como falha transitória e **retenta a requisição sozinho**.
-Se a condição for permanente — "esta peça já foi vendida" — ele retenta para
-sempre: a conexão pendura e vira um DoS de uma linha. Erros de regra de negócio
-usam `P0001`.
-
-### `FORCE ROW LEVEL SECURITY`: por que está desligado
-
-`FORCE` submete também o **dono** da tabela às policies — e é o dono que
-executa as funções `SECURITY DEFINER`. Com `FORCE` ligado, `handle_new_user()`
-não criaria o profile, `checkout()` não gravaria a venda, `donate()` não
-gravaria a doação e `order_shipping()` não leria o endereço. O dono aqui é o
-papel `postgres`, alcançável só pelo SQL Editor e pela `service_role` — não
-pela API pública. `anon` e `authenticated`, que é o que a internet enxerga,
-seguem 100% sujeitos às policies.
-
-### Pagamentos pelo Mercado Pago
-
-Edge Functions em [`supabase/functions/`](supabase/functions/). Dois modos:
-`VITE_PAYMENT_GATEWAY=mercadopago-pro` (Checkout Pro: paga na página do
-Mercado Pago, com Pix, cartão ou boleto) ou `mercadopago` (transparente: Pix e
-cartão no app; o cartão precisa de `VITE_MP_PUBLIC_KEY`).
+### Edge Functions
 
 | Função | Faz |
 |---|---|
-| `mp-checkout` | Checkout Pro. Mesma criação de pedido, depois `POST /checkout/preferences` com só o tipo escolhido liberado e volta para `/pagamento/retorno`. O pedido guarda `pref:<id>` até um pagamento ser aprovado: recusa não cancela (dá para tentar outro cartão na mesma página); boleto/Pix/cartão em andamento estendem o prazo (`gateway_hold`); abandono é cancelado pelo `pg_cron`. |
-| `mp-pix` | chama `checkout()`/`donate()` **com o token do usuário** (reserva atômica e regras de sempre), lê o valor do banco via `gateway_amount` e cria o pagamento Pix (`POST /v1/payments`, `external_reference = sale:<order_id>`, vence em 30 min). Se o Mercado Pago recusar, cancela o pedido e devolve as peças. |
-| `mp-card` | mesmo caminho do `mp-pix`, mas cobra o **token** que o Card Payment Brick gera no navegador (o número do cartão nunca chega ao app nem ao servidor; até 3x). Aprovado → `gateway_settle` na hora; recusado → cancela e devolve as peças, com a mensagem do motivo; em análise → fica pendente e o webhook resolve. |
-| `mp-webhook` | recebe o aviso, valida `x-signature` (se `MP_WEBHOOK_SECRET` existir), **reconsulta o pagamento na API** e chama `gateway_settle`, que confere referência e valor antes de marcar como pago. |
+| [`mp-checkout`](supabase/functions/mp-checkout/index.ts) | Checkout Pro: cria o pedido e a preferência (só a forma escolhida liberada) e devolve o `init_point`. |
+| [`mp-pix`](supabase/functions/mp-pix/index.ts) | Cria o pedido e a cobrança Pix (vence em 30 min); devolve QR Code e copia-e-cola. |
+| [`mp-card`](supabase/functions/mp-card/index.ts) | Cria o pedido e cobra o token do cartão. Aprovado confirma na hora; recusado desfaz o pedido e devolve a peça, com o motivo em português. |
+| [`mp-webhook`](supabase/functions/mp-webhook/index.ts) | Recebe o aviso, valida a assinatura (se configurada), **reconsulta o pagamento na API** e confirma o pedido conferindo referência e valor. |
 
-A tela de pagamento consulta o status a cada 4 s e vai sozinha para "confirmado".
-Pix vencido é cancelado pelo aviso do Mercado Pago ou, se ele se perder, pelo
-`cancel_stale_pix()` no `pg_cron`. As funções `gateway_*` só executam com a
-`service_role`; o `Access Token` do Mercado Pago só existe nos secrets das funções.
-Com a migração, `checkout()`/`donate()` gravam **todo** pedido como pendente:
-antes, cartão nascia "pago" e bastava chamar a RPC para levar a peça.
+A parte pura (referência do pedido, mapeamento de status, assinatura HMAC,
+mensagens de recusa, prazos) fica em
+[`_shared/mercadopago.ts`](supabase/functions/_shared/mercadopago.ts) e é coberta
+pelo `npm test`.
+
+### Testar sem dinheiro de verdade
+
+- **Transparente:** use as **Credenciais de teste** da aplicação (`TEST-`),
+  Access Token e Public Key do mesmo par.
+- **Checkout Pro:** o token `TEST-` é recusado (403). Use o Access Token de
+  produção de um **vendedor de teste** e pague logado como **comprador de
+  teste** (usuários de teste no painel do Mercado Pago).
+- Cartões (validade `11/30`, CVV `123`, CPF `12345678909`): Mastercard
+  `5031 4332 1540 6351`, Visa `4235 6477 2802 5682`. O **nome impresso** decide
+  o resultado: `APRO` aprova, `OTHE` recusa, `FUND` sem saldo, `CONT` pendente.
+- Pix de teste gera o QR, mas não dá para pagar com banco real.
+
+Passo a passo completo: seção 6c do [tutorial](database/tutorial.md).
+
+---
+
+## Como uma compra acontece
+
+```
+carrinho ──► /checkout ──► /pagamento
+                              │  Edge Function: checkout() cria o pedido PENDENTE
+                              │  e a peça fica RESERVADA (visível, sem compra)
+                              ▼
+                     pagamento no Mercado Pago
+                              │
+            ┌─────────────────┼──────────────────┐
+         aprovado        em andamento         não pago / recusado
+            │          (boleto, Pix, análise)       │
+     webhook confirma   segura até o prazo    pedido cancelado
+     peça → VENDIDA      e decide depois      peça → DISPONÍVEL
+     sai do carrinho                          continua no carrinho
+```
+
+- A tela de pagamento consulta o status a cada poucos segundos e vai sozinha
+  para "Compra confirmada!".
+- Pedido abandonado é cancelado pelo aviso do próprio Mercado Pago ou, como
+  garantia, pelo `cancel_stale_pix()`, que roda a cada 15 min no `pg_cron`.
+  Prazos: Pix no app 30 min; Checkout Pro 2 h sem pagamento em andamento;
+  boleto até o vencimento + compensação.
+- Casos que pedem gente olhando (pagou um pedido já cancelado, valor
+  divergente) aparecem como `ATENÇÃO` em **Edge Functions → mp-webhook → Logs**.
+- O admin ainda pode confirmar ou cancelar qualquer pedido pendente na mão —
+  exceto cartão em análise, que é decisão do Mercado Pago.
+
+### Onde achar cada ID
+
+| ID | Onde |
+|---|---|
+| Pedido do bazar | `sales.order_id` (doações: `donations.id`); no app, a "Referência" é esse ID resumido |
+| Pagamento no Mercado Pago | `sales.provider_ref` depois de confirmado; no Mercado Pago, em Atividade/Vendas |
+| Ligação entre os dois | `external_reference` do pagamento = `sale:<order_id>` ou `donation:<id>` |
+
+---
+
+## Segurança
+
+O navegador fala direto com o Postgres usando a chave pública. Por isso **toda
+regra importante vive no banco**: um `curl` com a mesma chave esbarra
+exatamente nas mesmas barreiras que o app.
+
+### Quem pode o quê
+
+| | Visitante | Usuário logado | Admin |
+|---|---|---|---|
+| Catálogo (`products`) | lê | lê | lê e escreve |
+| `profiles` | — | o próprio | todos |
+| `addresses` | — | o próprio | **nenhum** (só o de um pedido, pela RPC `order_shipping`) |
+| `sales` / `donations` | — | o próprio histórico | todos |
+| Fotos do bucket | lê | lê | lê e escreve |
+
+### O que o servidor garante
+
+| Regra | Onde vive |
+|---|---|
+| Peça não vende duas vezes | índice único + `FOR UPDATE SKIP LOCKED` no `checkout()` |
+| Venda/doação só pelas RPCs | sem policy de INSERT em `sales`/`donations` |
+| Só o Mercado Pago marca como pago | pedido nasce pendente; `gateway_*` só executa com a `service_role` |
+| Valor cobrado = valor do pedido | lido do banco pela Edge Function e reconferido no webhook |
+| Peça vendida/reservada não é editada nem apagada | trigger `protect_sold_product` |
+| Ninguém se promove a admin | grant de coluna (`role` fora) **e** trigger `protect_role` |
+| Compra sem endereço não passa | `checkout()` recusa |
+| Dados inválidos | `CHECK` nas colunas e tipos `ENUM` |
 
 ### Chaves
 
-Só a `anon key` vai para o front, e ela é pública por design: sozinha, não faz
-nada que o RLS não permita. A `service_role key` **nunca** entra no
-repositório nem no bundle — ela ignora todo o RLS e só existe para código de
-servidor.
+| Chave | Onde fica |
+|---|---|
+| Supabase publishable/anon | `.env` do front — pública por design, limitada pelo RLS |
+| Supabase service_role/secret | **nunca** no repositório nem no front (só o Supabase a injeta nas funções) |
+| Mercado Pago Public Key | `.env` do front — pública por design |
+| Mercado Pago Access Token | **só** nos secrets das Edge Functions |
+
+**Armadilha registrada:** numa RPC, nunca use `ERRCODE 40001`/`40P01` para erro
+de regra de negócio. O PostgREST trata esses códigos como falha transitória e
+retenta para sempre — a conexão pendura. Erros de negócio usam `P0001`.
+
+`FORCE ROW LEVEL SECURITY` fica desligado de propósito: ele submeteria às
+policies também o dono das funções `SECURITY DEFINER`, e `checkout()`,
+`donate()` e o trigger de cadastro deixariam de funcionar. A API pública
+(`anon`/`authenticated`) segue 100% sujeita ao RLS.
+
+---
+
+## Estrutura do projeto
+
+```
+index.html                    meta tags de PWA, theme-color por tema
+vite.config.js                manifest + estratégias de cache do Workbox
+.env.example                  modelo do .env
+scripts/gen-icons.py          gera os ícones do PWA a partir do logo
+public/icons/                 ícones 192, 512, maskable, apple-touch, favicon
+
+database/                     SQL (ver "Scripts SQL") + tutorial.md
+supabase/
+  config.toml                 mp-webhook sem verificação de JWT
+  functions/
+    _shared/                  mercadopago.ts (lógica pura + testes), pedido.ts
+    mp-checkout/ mp-pix/ mp-card/ mp-webhook/
+
+src/
+  main.jsx                    monta o app (mostra o erro na tela se faltar configuração)
+  App.jsx                     rotas, guardas de papel, tab bars de usuário e admin
+  store/AppContext.jsx        sessão, catálogo, carrinho, chamadas ao Supabase e às funções
+  data/enums.js               categorias, tamanhos, condições, formas de pagamento
+  lib/
+    supabase.js               cliente, mensagens de erro em português, adaptadores
+    gateway.js                modo de pagamento e formas oferecidas
+    cep.js                    ViaCEP + máscara de CEP
+    pix.js                    BR Code do Pix estático
+    format.js  image.js  theme.js
+    *.test.js                 npm test
+  components/
+    AppShell.jsx              Screen, TabBar, aviso de offline, convite de instalação
+    ui.jsx                    Button, Field, Badge, ProductCard, Sheet, Toaster...
+    PaymentPicker.jsx         escolha da forma de pagamento
+    CardBrick.jsx             formulário de cartão do Mercado Pago (carregado sob demanda)
+  pages/
+    Login.jsx  Signup.jsx
+    user/                     Shop, ProductDetail, Cart, Address, Checkout, Payment,
+                              PaymentReturn, Success, Donate, Profile
+    admin/                    Dashboard, Products, ProductForm, Sales, Donations, HistoryPage
+  styles/
+    tokens.css                cores, tipografia, espaço, raios, sombras, movimento
+    base.css  components.css
+
+legacy-rn/                    app React Native original, só como referência (não é buildado)
+```
+
+### Rotas
+
+| Rota | Quem | Tela |
+|---|---|---|
+| `/loja`, `/produto/:id`, `/carrinho` | todos | vitrine, peça, carrinho |
+| `/login`, `/cadastro` | todos | entrar, criar conta |
+| `/endereco`, `/checkout`, `/pagamento`, `/pagamento/retorno`, `/sucesso`, `/doar` | usuário | fluxo de compra e doação |
+| `/perfil` | usuário e admin | dados da conta (admin vê só dados e sair) |
+| `/admin`, `/admin/produtos`, `/admin/vendas`, `/admin/doacoes` | admin | painel e gestão |
+
+---
+
+## Scripts SQL
+
+Todos rodam no **SQL Editor** do Supabase. Os de schema e migração podem ser
+rodados mais de uma vez.
+
+| Arquivo | Quando usar |
+|---|---|
+| [`schema.sql`](database/schema.sql) | Projeto novo: tabelas, RPCs, views, RLS, grants, bucket |
+| [`seed.sql`](database/seed.sql) | Opcional: peças de exemplo |
+| [`migracao-pix.sql`](database/migracao-pix.sql) | Banco antigo: status de pagamento (pendente/pago/cancelado) |
+| [`migracao-mercadopago.sql`](database/migracao-mercadopago.sql) | Ligar o gateway: funções do Mercado Pago, reserva de peça, expiração via `pg_cron` |
+| [`fix-checkout-retry.sql`](database/fix-checkout-retry.sql) / [`fix-admin-e-seed.sql`](database/fix-admin-e-seed.sql) | Correções para bancos criados com versões antigas do schema |
+| [`promover-admin-teste.sql`](database/promover-admin-teste.sql) | Exemplo de promoção de uma conta a admin |
+| [`zerar-testes.sql`](database/zerar-testes.sql) | **Apaga** compras (e opcionalmente doações) de teste e devolve as peças — confira antes, não tem lixeira |
+| [`limpar-dados-de-teste.sql`](database/limpar-dados-de-teste.sql) | Remove as contas `@bazarteste.dev` usadas na verificação do backend |
+
+---
+
+## PWA e offline
+
+- Instalável no Android (convite do navegador) e no iOS (instrução manual);
+  atalhos para Vitrine e Doar.
+- O "esqueleto" do app (HTML, JS, CSS, fontes, ícones) fica em cache e abre
+  sem internet. Se o Supabase não responder, a vitrine abre com o último
+  catálogo salvo e o carrinho intacto.
+- O service worker só existe no build: para testar instalação e offline, use
+  `npm run build && npm run preview`.
+
+| Recurso | Estratégia | Porquê |
+|---|---|---|
+| HTML, JS, CSS, fontes, ícones | Precache versionado | tem que abrir sem rede |
+| Fotos do bucket | CacheFirst, 200 itens / 30 dias | o nome é um uuid, o conteúdo nunca muda |
+| API do Supabase (`/rest/v1/`) | NetworkFirst, timeout 5 s | preço e disponibilidade precisam ser frescos |
+| Login (`/auth/v1/`) | NetworkOnly | token vindo de cache seria falha de segurança |
 
 ---
 
 ## Design
 
-A paleta vem do **logo do bazar** (`logo.png`), amostrada direto do arquivo:
-navy `#013857`, azul `#05A5E6`, amarelo `#FECD0D`, laranja `#F97F09`. As
-tipografias Fraunces + Manrope foram mantidas do app RN.
-
-As cores cruas do logo servem como **fundo**, não como texto — o azul dá 2,8:1
-sobre branco e o amarelo, 1,5:1. Por isso cada matiz tem três papéis:
-`-bright` (a cor do logo, decorativa), a base (fundo de ação) e `-ink`
-(texto/ícone sobre superfície clara), cada um calibrado contra o pior fundo em
-que aparece. O que mais mudou:
-
-- **Tokens semânticos** em `:root`. Nenhum componente conhece um hex.
-- **Modo escuro** (não existia no RN): variantes tonais dessaturadas, não
-  inversão. `--primary-ink` clareia no escuro para manter 4,5:1.
-- **Tokens para superfícies que invertem.** `--primary-deep` é navy no claro e
-  azul-claro no escuro; um `color: #fff` fixo por cima virava 1,85:1 no escuro.
-  Daí `--on-deep` e `--on-danger`, que alternam junto.
-- **Ícone do PWA gerado do logo** por `scripts/gen-icons.py`: descarta o texto
-  (ilegível em 192px), remove o fundo branco por flood fill preservando o
-  branco entre as alças, e assenta o símbolo sobre o navy da marca.
-- **Tipografia fluida**: escala em `clamp()`, de 375 px a 1440 px sem quebra.
-- **Alvos de toque ≥ 44 px** em tudo: botões 52 px, campos 50 px, chips e
-  ícones 44 px.
-- **Campos com 16 px** de fonte — abaixo disso o iOS dá zoom sozinho ao focar.
-- **Elevação em 3 níveis** (`--e-1/2/3`), nada de sombra ad hoc.
-- **Movimento**: uma entrada de página orquestrada (`animation-delay` de 45 ms
-  por item) em vez de micro-animações espalhadas. Tudo em `transform`/`opacity`.
-  `prefers-reduced-motion` desliga.
-- **Cor nunca sozinha**: seleção de pagamento tem borda + ícone; status de peça
-  tem texto no badge.
-- **Navegação adaptativa**: tab bar embaixo no celular; a partir de 1100 px vira
-  navegação lateral e o conteúdo fica numa coluna de app centralizada.
-
-Referências usadas: guia de estética de frontend do `claude-cookbooks`
-(evitar fontes genéricas, comprometer-se com uma paleta, atmosfera em vez de
-cor chapada) e a skill `ui-ux-pro-max` (checklist de acessibilidade, toque,
-contraste em ambos os temas — estilo "Accessible & Ethical"). A paleta verde
-sugerida pela skill foi descartada em favor da marca existente.
+- **Paleta do logo** do bazar (navy, azul, amarelo, laranja), organizada em
+  tokens em [`tokens.css`](src/styles/tokens.css). Cada cor tem versões para
+  fundo e para texto, calibradas para contraste de 4,5:1 nos dois temas;
+  nenhum componente usa cor solta.
+- **Modo escuro** com tons próprios (não é a inversão do claro).
+- Tipografia **Fraunces + Manrope**, com escala fluida de 375 px a 1440 px.
+- Alvos de toque de no mínimo 44 px; campos com 16 px de fonte (evita o zoom
+  automático do iOS).
+- Animações só de entrada, em `transform`/`opacity`, desligadas com
+  `prefers-reduced-motion`.
+- Status nunca depende só de cor: badges sempre com texto.
+- Tab bar embaixo no celular; a partir de 1024 px vira menu lateral.
 
 ---
 
-## O que ficou de fora, e quando fazer
+## Testes e verificações
 
-| Item | Por quê | Quando adicionar |
-|---|---|---|
-| **Gateway ligado** | Integração com o Mercado Pago pronta (Checkout Pro ou transparente + webhook, ver abaixo), mas desligada até a conta ser conectada. Sem ela, vale o Pix estático com confirmação manual, e cartão e boleto seguem simulados. | Passo 6c do [tutorial](database/tutorial.md): token nos secrets, deploy das funções, `VITE_PAYMENT_GATEWAY=mercadopago-pro`. |
-| **Pull-to-refresh** | O catálogo já recarrega a cada visita à vitrine. | Se a lista passar a mudar durante a sessão — aí Realtime resolve melhor que o gesto. |
-| **Recuperar senha** | Fora do escopo desta rodada. | `auth.resetPasswordForEmail()` + uma rota `/nova-senha`. Exige configurar SMTP no Supabase. |
-| **Login social** | Idem. | Providers do Supabase Auth; o `handle_new_user` já cria o profile de qualquer origem. |
-| **Carrinho entre dispositivos** | Vive no `localStorage`. | Tabela `cart_items` com RLS por dono. |
-| **Fila de compra offline** | Comprar offline exige o servidor confirmar estoque. Enfileirar dá falsa sensação de compra feita. | Background Sync — só se houver uma regra clara de "reservado". |
-| **`screenshots` no manifest** | Precisa de capturas do app publicado. | Enriquece o card de instalação no Android. |
-| **Push** | Nenhum caso de uso hoje. | Se aparecer "avise quando entrar peça nova". |
-| **Fonte itálica real** | `.t-soft` usa itálico sintético (mesma coisa que o RN fazia). | Importar `fraunces/wght-italic.css` se a diferença incomodar. |
+`npm test` roda 22 testes: formatação de moeda e data, BR Code do Pix, CEP,
+e a lógica da integração com o Mercado Pago (referência de pedido, status,
+assinatura HMAC com vetor da RFC 4231, mensagens de recusa, prazos).
 
-Trechos com atalho deliberado estão marcados com comentário `ponytail:` no
-código (estado em `localStorage`, gateway simulado, upload mockado).
+Já verificados contra o banco real:
+
+- **Tentativas de ataque** com o token de um usuário comum: promover-se a
+  admin, cadastrar peça, ler endereços ou histórico de outros, gravar venda
+  direto na tabela — todas bloqueadas. Visitante lê a vitrine e nada mais.
+- **Venda dupla:** dois checkouts simultâneos da mesma peça — um passou, o
+  outro recebeu "peça não está mais disponível", e exatamente uma venda foi
+  gravada.
+- **Pagamento** pelo Checkout Pro com usuários de teste do Mercado Pago:
+  aprovado e confirmado pelo webhook.
+- **Lighthouse** (mobile, 4G lento): Acessibilidade, Boas práticas e SEO 100;
+  Performance 93 no login e 73 na vitrine — a diferença vem das fotos de
+  exemplo do `seed.sql` (picsum.photos), não do app.
+
+---
+
+## Pendências
+
+| Item | Situação |
+|---|---|
+| Teste do modo transparente ponta a ponta | Código pronto; falta rodar com as credenciais `TEST-` |
+| Ir para produção no Mercado Pago | Trocar para as credenciais de produção da conta do bazar, configurar o webhook e o `SITE_URL`, rodar a revisão de qualidade do Mercado Pago |
+| Mostrar o ID do pagamento no app | Hoje só no Supabase e no Mercado Pago |
+| Boleto no modo transparente | Hoje só no Checkout Pro (daria com o Payment Brick) |
+| Recuperar senha | `resetPasswordForEmail` + rota nova; exige SMTP no Supabase |
+| Carrinho entre aparelhos | Hoje vive no navegador |
+| Revalidar offline e Lighthouse | Medidos antes das fotos virem do Storage |
+| `screenshots` no manifest | Precisa de capturas do app publicado |

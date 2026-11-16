@@ -46,7 +46,7 @@ export default function Products() {
       <Chips label="Status" options={STATUS} value={status} onChange={setStatus} allLabel="Todos" />
 
       {list.length ? <div className="list-grid">{list.map((p, i) => {
-        const sold = p.status === 'sold';
+        const sold = p.status === 'sold'; // vendida ou reservada: nenhuma pode ser editada
         return (
           <Rise key={p.id} i={i}>
             <div className="card item">
@@ -59,7 +59,9 @@ export default function Products() {
                 <span className="t-muted t-sm">{p.category} · Tam. {p.size} · {p.condition}</span>
                 <span className="cluster mt-2">
                   <Price value={p.price} />
-                  <Badge tone={sold ? 'muted' : 'success'}>{sold ? 'Vendido' : 'Disponível'}</Badge>
+                  <Badge tone={p.reserved ? 'accent' : sold ? 'muted' : 'success'}>
+                    {p.reserved ? 'Reservada' : sold ? 'Vendido' : 'Disponível'}
+                  </Badge>
                 </span>
               </div>
               {!sold && (

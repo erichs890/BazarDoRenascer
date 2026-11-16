@@ -20,7 +20,8 @@ export default function ProductDetail() {
   }
 
   const inCart = cart.includes(p.id);
-  const sold = p.status === 'sold';
+  const reserved = !!p.reserved;
+  const sold = p.status === 'sold' && !reserved;
 
   return (
     <Screen title={p.name} back noNav flush wide>
@@ -34,6 +35,7 @@ export default function ProductDetail() {
             <Badge>{p.category}</Badge>
             <Badge tone={p.condition === 'Novo' ? 'success' : 'primary'}>{p.condition}</Badge>
             {sold && <Badge tone="danger">Vendido</Badge>}
+            {reserved && <Badge tone="accent">Reservada</Badge>}
           </div>
           <h2 className="t-title">{p.name}</h2>
           <Price value={p.price} size="var(--step-3)" className="mb-4" />
@@ -51,6 +53,14 @@ export default function ProductDetail() {
 
           {sold ? (
             <Button disabled>Peça já vendida</Button>
+          ) : reserved ? (
+            <>
+              <Button disabled>Reservada</Button>
+              <p className="t-muted t-sm t-center mt-2">
+                Alguém está pagando por esta peça agora. Se o pagamento não for
+                concluído, ela volta a ficar disponível.
+              </p>
+            </>
           ) : (
             <>
               <Button

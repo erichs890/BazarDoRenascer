@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
-  supabase, fromDbProduct, toDbProduct, fromDbSale, fromDbDonation,
+  supabase, fromDbProduct, toDbProduct, fromDbSale, fromDbDonation, isSold,
 } from '../lib/supabase';
 import { prepararFoto } from '../lib/image';
 
@@ -67,6 +67,16 @@ export function AppProvider({ children }) {
   }, []);
 
   useEffect(() => { loadProducts(); }, [loadProducts]);
+
+  // O carrinho só esvazia quando a venda CONFIRMA: peça vendida sai dele sozinha
+  // (qualquer que seja o caminho — Pix, cartão, volta do Mercado Pago, outro
+  // aparelho). Peça só reservada fica: se o pagamento não sair, dá para tentar
+  // de novo sem montar o carrinho outra vez.
+  useEffect(() => {
+    const sold = new Set(products.filter(isSold).map((p) => p.id));
+    if (!sold.size) return;
+    setCart((c) => (c.some((id) => sold.has(id)) ? c.filter((id) => !sold.has(id)) : c));
+  }, [products]);
 
   /* ------------------------------------------- dados que dependem de login */
   const userId = session?.user?.id ?? null;
@@ -216,7 +226,8 @@ export function AppProvider({ children }) {
       if (card) await loadProducts();
       return { error: message ? { message } : error };
     }
-    if (kind === 'purchase') setCart([]);
+    // Sem esvaziar o carrinho: a peça agora está reservada e só sai dele
+    // quando o pagamento confirmar (ver o efeito que limpa vendidas).
     await Promise.all([loadProducts(), loadPrivate()]);
     return {
       charge: data,
@@ -252,7 +263,7 @@ export function AppProvider({ children }) {
       return { error: message ? { message } : error };
     }
     try { sessionStorage.setItem(`mp-checkout:${data.id}`, data.init_point); } catch { /* aba privada */ }
-    if (kind === 'purchase') setCart([]);
+    // Carrinho fica como está: sai dele só o que for confirmado como vendido.
     return { charge: data };
   };
 

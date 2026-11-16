@@ -4,7 +4,7 @@ import { useApp } from '../../store/AppContext';
 import { Screen, OfflineBar, InstallPrompt } from '../../components/AppShell';
 import { KRow, Rise, IconButton } from '../../components/ui';
 import { money, monthBR } from '../../lib/format';
-import { isPaid } from '../../lib/supabase';
+import { isPaid, isSold } from '../../lib/supabase';
 
 const thisMonth = (iso) => {
   const d = new Date(iso);
@@ -120,7 +120,7 @@ export default function Dashboard() {
 
         <Rise i={3}>
           <div className="stats">
-            <Stat icon={CheckCheck} label="Vendidos" success value={products.filter((p) => p.status === 'sold').length} />
+            <Stat icon={CheckCheck} label="Vendidos" success value={products.filter(isSold).length} />
             <Stat icon={Shirt} label="Disponíveis" value={products.filter((p) => p.status === 'available').length} />
           </div>
         </Rise>

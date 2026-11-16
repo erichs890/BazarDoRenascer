@@ -5,6 +5,7 @@ import { useApp } from '../../store/AppContext';
 import { CATEGORIES, SIZES } from '../../data/enums';
 import { Screen, OfflineBar, InstallPrompt } from '../../components/AppShell';
 import { ProductCard, Field, Chips, Empty, Rise, Sheet, Button, IconButton } from '../../components/ui';
+import { onShelf } from '../../lib/supabase';
 
 const PRICES = [
   { l: 'Até R$ 30', min: 0, max: 30 },
@@ -25,7 +26,7 @@ export default function Shop() {
     const range = PRICES.find((p) => p.l === f.price);
     const term = q.trim().toLowerCase();
     return products.filter((p) =>
-      p.status === 'available'
+      onShelf(p) // disponível ou reservada (aguardando pagamento de alguém)
       && p.name.toLowerCase().includes(term)
       && (!f.cat || p.category === f.cat)
       && (!f.size || p.size === f.size)

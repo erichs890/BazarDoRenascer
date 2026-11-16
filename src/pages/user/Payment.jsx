@@ -47,7 +47,7 @@ function CopyBox({ label, code }) {
 export default function Payment() {
   const navigate = useNavigate();
   const { state } = useLocation();
-  const { user, checkout, donate, pixCharge, cardCharge, proCharge, paymentStatus } = useApp();
+  const { user, checkout, donate, pixCharge, cardCharge, proCharge, paymentStatus, refresh } = useApp();
   const [card, setCard] = useState({ number: '', name: '', expiry: '', cvv: '' });
   const [errors, setErrors] = useState({});
   const [loading, setLoading] = useState(false);
@@ -64,11 +64,13 @@ export default function Payment() {
       const status = await paymentStatus(state.kind, pix.result.id);
       if (stop) return;
       if (status === 'paid') {
+        refresh(); // peça vira vendida → sai do carrinho
         navigate('/sucesso', {
           replace: true,
           state: { kind: state.kind, result: pix.result, amount: pix.result.amount, payment: 'Pix' },
         });
       } else if (status === 'cancelled') {
+        refresh(); // reserva desfeita → peça volta a ficar disponível
         setPix(null);
         setExpired(true);
       }

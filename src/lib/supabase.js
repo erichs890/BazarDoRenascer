@@ -41,7 +41,17 @@ export function friendlyError(error) {
  */
 export const fromDbProduct = (p) => ({
   ...p, image: p.image_url, createdAt: p.created_at, price: Number(p.price),
+  reserved: p.status === 'sold' && !!p.reserved,
 });
+
+/**
+ * Peça reservada = pedido criado, pagamento ainda não confirmado. Continua na
+ * loja, mas ninguém compra; vira vendida quando o pagamento confirma ou volta
+ * a ficar disponível se não sair. Vendida = venda confirmada.
+ */
+export const isReserved = (p) => p.status === 'sold' && !!p.reserved;
+export const isSold = (p) => p.status === 'sold' && !p.reserved;
+export const onShelf = (p) => p.status === 'available' || isReserved(p);
 // `?? 'paid'`: banco ainda sem a migração do Pix trata tudo como concluído.
 export const fromDbSale = (s) => ({
   ...s, productName: s.product_name, buyerName: s.buyer_name, buyerId: s.buyer_id,
@@ -55,7 +65,7 @@ export const fromDbDonation = (d) => ({
 /** Só entra em total o que foi pago — Pix pendente ainda não é dinheiro. */
 export const isPaid = (r) => r.status === 'paid';
 export const STATUS_LABEL = { pending: 'Aguardando pagamento', paid: 'Pago', cancelled: 'Cancelado' };
-export const toDbProduct = ({ image, createdAt, id, created_at, image_url, ...rest }) => ({
+export const toDbProduct = ({ image, createdAt, id, created_at, image_url, reserved, ...rest }) => ({
   ...rest,
   image_url: image || image_url || null,
 });
