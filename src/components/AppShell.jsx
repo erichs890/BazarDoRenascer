@@ -3,6 +3,7 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { ArrowLeft, CloudOff, Download, Moon, Sun, X } from 'lucide-react';
 import { IconButton, Button } from './ui';
 import Logo from './Logo';
+import ReservationBanner from './ReservationBanner';
 import { useTheme } from '../lib/theme';
 
 /* --- appbar + main --------------------------------------------------------- */
@@ -56,6 +57,7 @@ export function Screen({ title, back, action, atmosphere, center, noNav, flush, 
         data-size={size}
         className={`main ${center ? 'main--center' : ''} ${noNav ? 'main--no-nav' : ''} ${flush ? 'main--flush' : ''} ${divider ? 'main--spaced' : ''}`}
       >
+        <ReservationBanner />
         {children}
       </main>
     </>
@@ -114,7 +116,10 @@ export function OfflineBar() {
   return (
     <div className="notice notice--offline" role="status">
       <CloudOff size={18} aria-hidden="true" />
-      <span>Você está offline. Dá para navegar no que já foi visto; compras e doações esperam a conexão voltar.</span>
+      <span>
+        Você está offline. Mostrando a última versão salva — preços e disponibilidade
+        podem estar desatualizados. Compras, doações e fila esperam a conexão voltar.
+      </span>
     </div>
   );
 }

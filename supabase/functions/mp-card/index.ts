@@ -47,7 +47,7 @@ Deno.serve(async (req) => {
 
   const pedido = await criaPedido(req, 'Cartão de crédito');
   if (pedido instanceof Response) return pedido;
-  const { kind, ref, amount, email, admin, url, desfaz } = pedido;
+  const { kind, ref, amount, email, admin, url, desfaz, vincula, emAnalise, ttls } = pedido;
 
   const reference = toReference(kind, ref);
   const res = await fetch(`${MP_API}/v1/payments`, {
@@ -91,10 +91,14 @@ Deno.serve(async (req) => {
     return json({ status: 'rejected', error: cardRejection(payment.status_detail) }, 402);
   }
 
-  const { error: attachError } = await admin.rpc('gateway_attach', {
-    p_kind: kind, p_ref: ref, p_provider_ref: providerRef,
-  });
-  if (attachError) console.error('gateway_attach falhou', ref, attachError.message);
+  // Aqui o cartão JÁ foi cobrado: desfazer não é opção. Se o vínculo não
+  // gravar, o gateway_settle adota este pagamento pela external_reference.
+  await vincula(providerRef);
+
+  if (status !== 'paid') {
+    // Em análise antifraude: segura as peças pelo prazo de análise configurado.
+    await emAnalise(new Date(Date.now() + ttls.card_review * 1000).toISOString());
+  }
 
   if (status === 'paid') {
     const { data: result, error } = await admin.rpc('gateway_settle', {

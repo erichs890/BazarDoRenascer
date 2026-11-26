@@ -16,7 +16,7 @@
  *
  * Secrets: MP_ACCESS_TOKEN (obrigatório), SITE_URL (recomendado em produção).
  */
-import { MP_API, excludedTypes, toReference } from '../_shared/mercadopago.ts';
+import { MP_API, excludedTypes, providerTtlSeconds, toReference } from '../_shared/mercadopago.ts';
 import { cors, criaPedido, json } from '../_shared/pedido.ts';
 
 const MAX_PARCELAS = 3;
@@ -50,7 +50,7 @@ Deno.serve(async (req) => {
 
   const pedido = await criaPedido(req, payment);
   if (pedido instanceof Response) return pedido;
-  const { kind, ref, amount, email, admin, url, desfaz } = pedido;
+  const { kind, ref, amount, email, url, desfaz, vincula, detalhes, ttls } = pedido;
 
   const reference = toReference(kind, ref);
   const volta = `${base}/pagamento/retorno?kind=${kind === 'sale' ? 'purchase' : 'donation'}&id=${ref}`;
@@ -79,13 +79,13 @@ Deno.serve(async (req) => {
         excluded_payment_types: excludedTypes(payment),
         installments: MAX_PARCELAS,
       },
-      // A página vale por 1 h; depois de 2 h sem pagamento em andamento, o
-      // pg_cron cancela o pedido e devolve as peças.
+      // A página vale pelo prazo do Checkout Pro (configuração) menos a margem:
+      // fecha antes de o pedido expirar e liberar as peças.
       expires: true,
       expiration_date_from: iso(now - 60_000),
-      expiration_date_to: iso(now + 60 * 60_000),
-      // Boleto vence em 3 dias (o Mercado Pago exige entre 1 e 30).
-      ...(payment === 'Boleto' ? { date_of_expiration: iso(now + 3 * 24 * 3_600_000) } : {}),
+      expiration_date_to: iso(now + providerTtlSeconds(ttls.pro, ttls.margin) * 1000),
+      // Vencimento do boleto (configuração; o Mercado Pago exige entre 1 e 30 dias).
+      ...(payment === 'Boleto' ? { date_of_expiration: iso(now + ttls.boleto_days * 24 * 3_600_000) } : {}),
       statement_descriptor: 'BAZARRENASCER',
     }),
   });
@@ -97,15 +97,13 @@ Deno.serve(async (req) => {
     return json({ error: 'Não foi possível abrir o pagamento agora. Tente de novo em instantes.' }, 502);
   }
 
-  const { error: attachError } = await admin.rpc('gateway_attach', {
-    p_kind: kind, p_ref: ref, p_provider_ref: `pref:${pref.id}`,
-  });
-  if (attachError) {
-    // Sem a marca "pref:", o webhook não reconheceria o pagamento: melhor não abrir.
-    console.error('gateway_attach falhou', ref, attachError.message);
+  if (!(await vincula(`pref:${pref.id}`))) {
+    // Sem a marca "pref:", o pedido não expiraria sozinho: melhor não abrir.
     await desfaz();
     return json({ error: 'Não foi possível abrir o pagamento agora. Tente de novo em instantes.' }, 500);
   }
+
+  await detalhes({ checkoutUrl: pref.init_point }); // "continuar pagamento" de qualquer aparelho
 
   // Sempre init_point: o Mercado Pago não tem mais sandbox. Teste e produção
   // usam o mesmo link; muda só a credencial (conta real ou usuário de teste).

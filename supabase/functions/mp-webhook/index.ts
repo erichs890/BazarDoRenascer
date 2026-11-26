@@ -12,7 +12,8 @@
  * quando presente, notificações com assinatura inválida são recusadas).
  */
 import { createClient } from 'jsr:@supabase/supabase-js@2';
-import { MP_API, holdUntil, mapStatus, parseReference, validSignature } from '../_shared/mercadopago.ts';
+import { MP_API, validSignature } from '../_shared/mercadopago.ts';
+import { aplicaPagamento } from '../_shared/processa.ts';
 
 const ok = (msg = 'ok') => new Response(msg, { status: 200 });
 
@@ -47,37 +48,11 @@ Deno.serve(async (req) => {
   if (!res.ok) return new Response('falha ao consultar pagamento', { status: 502 });
   const payment = await res.json();
 
-  const target = parseReference(payment.external_reference);
-  if (!target) return ok('não é do bazar');
-
   const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
-
-  const status = mapStatus(payment.status);
-  if (!status) {
-    // Checkout Pro: boleto emitido / Pix gerado / cartão em análise segura o
-    // pedido até o vencimento (pedidos de outros fluxos não são afetados).
-    const { error } = await admin.rpc('gateway_hold', {
-      p_kind: target.kind, p_ref: target.id, p_until: holdUntil(payment),
-    });
-    if (error) console.error('gateway_hold falhou', target, error.message);
-    return ok(`em andamento: ${payment.status}`);
-  }
-
-  const { data: outcome, error } = await admin.rpc('gateway_settle', {
-    p_kind: target.kind,
-    p_ref: target.id,
-    p_provider_ref: String(payment.id),
-    p_status: status,
-    p_amount: payment.transaction_amount,
-  });
-  if (error) {
-    console.error('gateway_settle falhou', target, error.message);
+  try {
+    return ok(await aplicaPagamento(admin, payment));
+  } catch (e) {
+    console.error('falha ao aplicar pagamento', payment.id, (e as Error).message);
     return new Response('erro ao gravar', { status: 500 }); // deixa o Mercado Pago reenviar
   }
-
-  // Casos que pedem gente olhando: aparecem em Edge Functions → mp-webhook → Logs.
-  if (['paid_after_cancel', 'amount_mismatch', 'ref_mismatch'].includes(outcome)) {
-    console.error(`ATENÇÃO ${outcome}: pagamento ${payment.id} (${payment.status}, R$ ${payment.transaction_amount}) → ${target.kind} ${target.id}`);
-  }
-  return ok(outcome);
 });

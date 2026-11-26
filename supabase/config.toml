@@ -3,3 +3,8 @@
 # O Mercado Pago chama o webhook sem token do Supabase.
 [functions.mp-webhook]
 verify_jwt = false
+
+# Chamado pelo pg_cron (database/040-outbox-cron.sql); autentica pelo header
+# x-outbox-secret, não por JWT.
+[functions.mp-outbox]
+verify_jwt = false

@@ -2,12 +2,13 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { ShoppingCart, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { Screen } from '../../components/AppShell';
-import { Button, Badge, KRow, Price, Rise, Empty } from '../../components/ui';
+import { Button, Badge, KRow, Price, Rise, Empty, stateBadge } from '../../components/ui';
+import ReservationActions from '../../components/ReservationActions';
 
 export default function ProductDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { products, cart, toggleCart } = useApp();
+  const { user, products, cart, toggleCart, productView } = useApp();
   const p = products.find((x) => x.id === id);
 
   if (!p) {
@@ -20,8 +21,11 @@ export default function ProductDetail() {
   }
 
   const inCart = cart.includes(p.id);
-  const reserved = !!p.reserved;
-  const sold = p.status === 'sold' && !reserved;
+  const view = productView(p);
+  const reserved = p.state === 'held';
+  const sold = p.state === 'sold' || p.state === 'withdrawn';
+  // Conta admin não compra (checkout é só de usuário): só vê o estado.
+  const admin = user?.role === 'admin';
 
   return (
     <Screen title={p.name} back noNav flush wide>
@@ -34,8 +38,7 @@ export default function ProductDetail() {
           <div className="cluster mb-4">
             <Badge>{p.category}</Badge>
             <Badge tone={p.condition === 'Novo' ? 'success' : 'primary'}>{p.condition}</Badge>
-            {sold && <Badge tone="danger">Vendido</Badge>}
-            {reserved && <Badge tone="accent">Reservada</Badge>}
+            {stateBadge(view, p)}
           </div>
           <h2 className="t-title">{p.name}</h2>
           <Price value={p.price} size="var(--step-3)" className="mb-4" />
@@ -52,15 +55,11 @@ export default function ProductDetail() {
           </div>
 
           {sold ? (
-            <Button disabled>Peça já vendida</Button>
+            <Button disabled>{p.state === 'withdrawn' ? 'Peça fora de venda' : 'Peça já vendida'}</Button>
+          ) : admin ? (
+            reserved && <p className="t-muted t-sm">Reservada — aguardando pagamento.</p>
           ) : reserved ? (
-            <>
-              <Button disabled>Reservada</Button>
-              <p className="t-muted t-sm t-center mt-2">
-                Alguém está pagando por esta peça agora. Se o pagamento não for
-                concluído, ela volta a ficar disponível.
-              </p>
-            </>
+            <ReservationActions product={p} />
           ) : (
             <>
               <Button

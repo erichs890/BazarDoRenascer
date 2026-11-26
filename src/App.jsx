@@ -25,6 +25,7 @@ const Products = lazy(() => import('./pages/admin/Products'));
 const ProductForm = lazy(() => import('./pages/admin/ProductForm'));
 const Sales = lazy(() => import('./pages/admin/Sales'));
 const Donations = lazy(() => import('./pages/admin/Donations'));
+const Reservations = lazy(() => import('./pages/admin/Reservations'));
 
 /** Um guarda só, por onde todas as rotas privadas passam. */
 function Guard({ role }) {
@@ -146,6 +147,7 @@ export default function App() {
             <Route element={<AdminChunk />}>
               <Route path="/admin/produtos/novo" element={<ProductForm />} />
               <Route path="/admin/produtos/:id" element={<ProductForm />} />
+              <Route path="/admin/reservas" element={<Reservations />} />
               <Route element={<AdminLayout />}>
                 <Route path="/admin" element={<Dashboard />} />
                 <Route path="/admin/produtos" element={<Products />} />

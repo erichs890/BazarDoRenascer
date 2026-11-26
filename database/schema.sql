@@ -11,6 +11,11 @@
 --   5. Papel (admin/user) não pode ser alterado pelo próprio usuário.
 --   6. Fotos no Storage: leitura pública, escrita só admin.
 -- Idempotente: pode rodar de novo sem quebrar.
+--
+-- ⚠️ ORDEM: se o banco já recebeu migracao-mercadopago.sql, rodar ESTE arquivo
+-- de novo volta checkout()/donate() à versão antiga, em que cartão e boleto
+-- nascem "pagos" sem passar pelo Mercado Pago. Depois de rodar o schema.sql,
+-- rode SEMPRE a migracao-mercadopago.sql em seguida.
 -- ============================================================================
 
 -- ------------------------------------------------------------------ tipos

@@ -60,7 +60,9 @@ export default function Products() {
                 <span className="cluster mt-2">
                   <Price value={p.price} />
                   <Badge tone={p.reserved ? 'accent' : sold ? 'muted' : 'success'}>
-                    {p.reserved ? 'Reservada' : sold ? 'Vendido' : 'Disponível'}
+                    {p.reserved
+                      ? `Reservada${p.waitlistSize ? ` · ${p.waitlistSize} na fila` : ''}`
+                      : p.state === 'withdrawn' ? 'Fora de venda' : sold ? 'Vendido' : 'Disponível'}
                   </Badge>
                 </span>
               </div>

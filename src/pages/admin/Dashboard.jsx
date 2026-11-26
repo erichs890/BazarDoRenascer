@@ -1,10 +1,11 @@
 import { Link } from 'react-router-dom';
-import { CheckCheck, Shirt, Receipt, Heart, LogOut, Clock } from 'lucide-react';
+import { CheckCheck, Shirt, Receipt, Heart, LogOut, Clock, Users } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { Screen, OfflineBar, InstallPrompt } from '../../components/AppShell';
 import { KRow, Rise, IconButton } from '../../components/ui';
 import { money, monthBR } from '../../lib/format';
 import { isPaid, isSold } from '../../lib/supabase';
+import { GATEWAY } from '../../lib/gateway';
 
 const thisMonth = (iso) => {
   const d = new Date(iso);
@@ -84,6 +85,20 @@ export default function Dashboard() {
 
       <Rise i={0}><p className="t-label">Olá, {user.name}</p></Rise>
 
+      {/* Reservas, filas e o que precisa de atenção (estornos, tarefas com falha). */}
+      <Rise i={0}>
+        <Link className="notice" style={{ textDecoration: 'none' }} to="/admin/reservas">
+          <Users size={18} aria-hidden="true" />
+          <span>
+            <strong>
+              {products.filter((p) => p.state === 'held').length} peça(s) reservada(s)
+              {' · '}{products.reduce((a, p) => a + (p.waitlistSize || 0), 0)} pessoa(s) na fila
+            </strong>
+            {' '}— ver reservas, filas e prazos
+          </span>
+        </Link>
+      </Rise>
+
       {pendentes > 0 && (
         <Rise i={0}>
           <Link
@@ -93,7 +108,8 @@ export default function Dashboard() {
           >
             <Clock size={18} aria-hidden="true" />
             <span>
-              <strong>{pendentes} Pix aguardando confirmação</strong> — confira no extrato e confirme.
+              <strong>{pendentes} pedido(s) aguardando pagamento</strong>
+              {GATEWAY ? ' — a confirmação é automática pelo Mercado Pago.' : ' — confira o Pix no extrato e confirme.'}
             </span>
           </Link>
         </Rise>

@@ -3,7 +3,7 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Copy, AlertCircle, QrCode, Loader2, Lock, ExternalLink } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { Screen } from '../../components/AppShell';
-import { Button, Field, KRow, Rise, toast } from '../../components/ui';
+import { Button, Field, KRow, Rise, toast, Countdown } from '../../components/ui';
 import { friendlyError } from '../../lib/supabase';
 import { pixPayload, pixRef } from '../../lib/pix';
 import { PAY_ICON } from '../../components/PaymentPicker';
@@ -23,7 +23,18 @@ const PIX = {
   city: import.meta.env.VITE_PIX_CITY || 'Sao Paulo',
 };
 
-const POLL_MS = 4000;
+// O Realtime avisa na hora quando o pedido muda; a consulta periódica é só a
+// rede de segurança caso o canal caia.
+const POLL_MS = 15000;
+
+/** QR do Pix gerado no próprio aparelho a partir do copia-e-cola. */
+async function qrFromCode(code) {
+  const { default: qrcode } = await import('qrcode-generator');
+  const q = qrcode(0, 'M');
+  q.addData(code);
+  q.make();
+  return q.createDataURL(6, 2);
+}
 
 function CopyBox({ label, code }) {
   const copy = async () => {
@@ -47,7 +58,10 @@ function CopyBox({ label, code }) {
 export default function Payment() {
   const navigate = useNavigate();
   const { state } = useLocation();
-  const { user, checkout, donate, pixCharge, cardCharge, proCharge, paymentStatus, refresh } = useApp();
+  const {
+    user, checkout, donate, pixCharge, cardCharge, proCharge, paymentStatus, refresh,
+    myOrders, cancelOrder, products, myReservations,
+  } = useApp();
   const [card, setCard] = useState({ number: '', name: '', expiry: '', cvv: '' });
   const [errors, setErrors] = useState({});
   const [loading, setLoading] = useState(false);
@@ -55,8 +69,29 @@ export default function Payment() {
   const [pix, setPix] = useState(null); // { ref, code, qr, result, auto, expiresAt } depois de gerado
   const [expired, setExpired] = useState(false);
   const [brickReady, setBrickReady] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const resume = state?.resume ?? null; // pedido em andamento, vindo de "Continuar pagamento"
+
+  // Retomar um Pix já gerado (outro aparelho, app fechado): o código ficou no banco.
+  useEffect(() => {
+    if (!resume?.pix_code || pix) return;
+    const items = myReservations
+      .filter((r) => r.order_id === resume.id)
+      .map((r) => products.find((p) => p.id === r.product_id))
+      .filter(Boolean);
+    qrFromCode(resume.pix_code).then((qr) => setPix({
+      ref: pixRef(resume.id),
+      code: resume.pix_code,
+      qr,
+      expiresAt: resume.expires_at,
+      result: { id: resume.id, orderId: resume.id, items, amount: resume.amount, total: resume.amount, payment: 'Pix', date: resume.created_at },
+      auto: true,
+    }));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resume?.id]);
 
   // Gateway: o webhook grava o pagamento no banco; aqui só se observa o status.
+  // Roda quando o Realtime muda meus pedidos (myOrders) e, por segurança, a cada 15 s.
   useEffect(() => {
     if (!pix?.auto) return undefined;
     let stop = false;
@@ -75,10 +110,25 @@ export default function Payment() {
         setExpired(true);
       }
     };
+    tick();
     const t = setInterval(tick, POLL_MS);
     return () => { stop = true; clearInterval(t); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pix]);
+  }, [pix, myOrders]);
+
+  /**
+   * Trocar a forma de pagamento sem perder a peça: o pedido é cancelado, mas
+   * as peças continuam reservadas para esta pessoa por alguns minutos, e o
+   * checkout as aceita de novo. (A cobrança antiga é cancelada no Mercado Pago.)
+   */
+  const trocarForma = async (orderId) => {
+    setSwitching(true);
+    const { error } = await cancelOrder(orderId, true);
+    setSwitching(false);
+    if (error) { toast(friendlyError(error)); return; }
+    toast('Pagamento anterior cancelado. As peças continuam reservadas para você.');
+    navigate(state?.kind === 'donation' ? '/doar' : '/checkout', { replace: true });
+  };
 
   // Sem contexto de pagamento (recarregou a página, link direto): volta ao início.
   if (!state?.payment) return <Navigate to="/loja" replace />;
@@ -213,7 +263,34 @@ export default function Payment() {
         </div>
       </Rise>
 
-      {PRO ? (
+      {resume && !resume.pix_code ? (
+        // Retomar Checkout Pro (link salvo no banco) ou cartão ainda sem resposta.
+        <Rise i={1}>
+          <div className="card">
+            <h2 className="t-subtitle">Pagamento em andamento</h2>
+            <p className="t-muted mb-4">
+              {resume.checkout_url
+                ? 'Sua página de pagamento no Mercado Pago continua aberta. É só continuar de onde parou.'
+                : 'Estamos aguardando a resposta do Mercado Pago sobre este pagamento.'}
+              {resume.expires_at && <> As peças ficam reservadas por mais <strong><Countdown until={resume.expires_at} /></strong>.</>}
+            </p>
+            {resume.checkout_url && (
+              <Button
+                data-mp-checkout-cta="checkout-pro-resume"
+                onClick={() => window.location.assign(resume.checkout_url)}
+                icon={<ExternalLink size={20} aria-hidden="true" />}
+              >
+                Continuar no Mercado Pago
+              </Button>
+            )}
+            {resume.status === 'awaiting_payment' && (
+              <Button variant="outline" loading={switching} onClick={() => trocarForma(resume.id)}>
+                Trocar forma de pagamento
+              </Button>
+            )}
+          </div>
+        </Rise>
+      ) : PRO && !resume ? (
         <Rise i={1}>
           <div className="card">
             <h2 className="t-subtitle">Pagamento pelo Mercado Pago</h2>
@@ -252,6 +329,12 @@ export default function Payment() {
                 {kind === 'purchase' ? 'Voltar à vitrine' : 'Tentar de novo'}
               </Button>
             </div>
+          ) : !pix && resume ? (
+            // Montando o QR do Pix retomado: não oferece gerar outro (seria um pedido novo).
+            <div className="card t-center" role="status">
+              <Loader2 size={28} className="spin" aria-hidden="true" style={{ marginInline: 'auto' }} />
+              <p className="t-muted mt-2">Abrindo o seu Pix…</p>
+            </div>
           ) : !pix ? (
             <div className="card">
               <h2 className="t-subtitle">Pagamento por Pix</h2>
@@ -284,7 +367,12 @@ export default function Payment() {
               {pix.expiresAt && (
                 <KRow
                   label="Pague até"
-                  value={new Date(pix.expiresAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                  value={(
+                    <>
+                      {new Date(pix.expiresAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                      {' '}(<Countdown until={pix.expiresAt} prefix="faltam " />)
+                    </>
+                  )}
                 />
               )}
               {pix.auto ? (
@@ -310,6 +398,11 @@ export default function Payment() {
               >
                 Já paguei
               </Button>
+              {pix.auto && (
+                <Button variant="ghost" loading={switching} onClick={() => trocarForma(pix.result.id)}>
+                  Trocar forma de pagamento
+                </Button>
+              )}
             </div>
           )}
         </Rise>

@@ -14,7 +14,7 @@ const PRICES = [
 ];
 
 export default function Shop() {
-  const { user, products, logout, loadingProducts } = useApp();
+  const { user, products, logout, loadingProducts, productView } = useApp();
   const [q, setQ] = useState('');
   const [f, setF] = useState({ cat: null, size: null, price: null });
   const [sheet, setSheet] = useState(false);
@@ -93,7 +93,7 @@ export default function Shop() {
         <div className="grid">
           {list.map((p, i) => (
             <Rise key={p.id} i={i}>
-              <ProductCard product={p} to={`/produto/${p.id}`} priority={i < 4} first={i === 0} />
+              <ProductCard product={p} view={productView(p)} to={`/produto/${p.id}`} priority={i < 4} first={i === 0} />
             </Rise>
           ))}
         </div>

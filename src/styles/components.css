@@ -565,3 +565,24 @@ dialog.sheet[open]::backdrop { animation: fade-in var(--dur) both; }
   border-radius: var(--r-md);
   image-rendering: pixelated;
 }
+
+/* --- reservas, fila e contagem regressiva (etapa 4) ------------------------ */
+.countdown { font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
+
+.notice--accent { background: var(--success-soft); color: var(--text); }
+.resv-banner { margin-bottom: var(--sp-4); flex-wrap: wrap; }
+.resv-banner > span { flex: 1 1 12rem; }
+.resv-banner .link-btn { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+
+.resv { margin-top: var(--sp-3); }
+.resv__msg {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: flex-start;
+  color: var(--muted);
+  font-size: var(--step--1);
+  margin-bottom: var(--sp-3);
+}
+.resv__msg svg { flex: none; margin-top: 2px; color: var(--primary-ink); }
+.resv--compact { border-top: 1px solid var(--border); padding-top: var(--sp-3); }
+.resv--compact .btn { margin-top: var(--sp-2); }

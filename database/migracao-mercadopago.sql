@@ -172,6 +172,13 @@ END $$;
 --   amount_mismatch    valor pago diferente do devido — não confirma
 --   paid_after_cancel  pagou um pedido já cancelado: precisa de estorno manual
 --   ignored            Checkout Pro: tentativa recusada, o pedido segue aberto
+--
+-- Pedido SEM provider_ref (a Edge Function cobrou, mas falhou ao gravar o id
+-- do pagamento) adota o primeiro pagamento que chegar com a sua
+-- external_reference. Antes isso dava ref_mismatch para sempre: Pix pago ou
+-- cartão aprovado nunca confirmado e peça presa. A external_reference é nossa
+-- e o pagamento é relido na API do Mercado Pago, então a adoção é segura; o
+-- valor continua conferido logo abaixo.
 CREATE OR REPLACE FUNCTION public.gateway_settle(
   p_kind text, p_ref uuid, p_provider_ref text, p_status public.payment_status, p_amount numeric
 ) RETURNS text LANGUAGE plpgsql SECURITY DEFINER
@@ -217,6 +224,18 @@ BEGIN
     RETURN 'already';
   END IF;
 
+  -- Órfão: pendente sem provider_ref → adota este pagamento (ver acima).
+  IF cur_ref IS NULL AND p_provider_ref IS NOT NULL AND cur_status = 'pending' THEN
+    IF p_kind = 'sale' THEN
+      UPDATE public.sales SET provider_ref = p_provider_ref
+       WHERE order_id = p_ref AND payment_status = 'pending' AND provider_ref IS NULL;
+    ELSE
+      UPDATE public.donations SET provider_ref = p_provider_ref
+       WHERE id = p_ref AND payment_status = 'pending' AND provider_ref IS NULL;
+    END IF;
+    cur_ref := p_provider_ref;
+  END IF;
+
   IF cur_ref IS DISTINCT FROM p_provider_ref THEN RETURN 'ref_mismatch'; END IF;
 
   IF cur_status <> 'pending' THEN
@@ -240,8 +259,12 @@ END $$;
 -- rede de segurança caso o aviso se perca: cancela cobranças do gateway
 -- pendentes há mais de 2 h e devolve as peças.
 -- Pix estático (provider_ref NULL) fica de fora: esse depende do admin
--- conferir o extrato, e pode levar dias. Cartão também fica de fora: em
--- análise antifraude ele pode levar até 2 dias, e quem resolve é o webhook.
+-- conferir o extrato, e pode levar dias. Cartão tem prazo próprio e longo:
+-- em análise antifraude ele pode levar até 2 dias, e quem resolve é o
+-- webhook; depois de 3 dias pendente (análise sem resposta, ou cobrança que
+-- nunca chegou ao Mercado Pago), o pedido é cancelado e a peça volta.
+-- Se o Mercado Pago aprovar depois disso, o webhook registra
+-- paid_after_cancel para estorno.
 CREATE OR REPLACE FUNCTION public.cancel_stale_pix()
 RETURNS int LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = public, pg_temp AS $$
@@ -258,6 +281,21 @@ BEGIN
             WHERE payment_status = 'pending' AND provider_ref IS NOT NULL AND payment = 'Pix'
               AND provider_ref NOT LIKE 'pref:%'
               AND donated_at < now() - interval '2 hours' LOOP
+    PERFORM public.settle_donation(r.id, 'cancelled', NULL);
+    n := n + 1;
+  END LOOP;
+  -- Cartão (transparente): pendente há mais de 3 dias.
+  FOR r IN SELECT DISTINCT order_id FROM public.sales
+            WHERE payment_status = 'pending' AND payment = 'Cartão de crédito'
+              AND (provider_ref IS NULL OR provider_ref NOT LIKE 'pref:%')
+              AND sold_at < now() - interval '3 days' LOOP
+    PERFORM public.settle_order(r.order_id, 'cancelled', NULL);
+    n := n + 1;
+  END LOOP;
+  FOR r IN SELECT id FROM public.donations
+            WHERE payment_status = 'pending' AND payment = 'Cartão de crédito'
+              AND (provider_ref IS NULL OR provider_ref NOT LIKE 'pref:%')
+              AND donated_at < now() - interval '3 days' LOOP
     PERFORM public.settle_donation(r.id, 'cancelled', NULL);
     n := n + 1;
   END LOOP;

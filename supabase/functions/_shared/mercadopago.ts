@@ -26,6 +26,25 @@ export function mapStatus(mp: string): 'paid' | 'cancelled' | null {
   return null;
 }
 
+/** Estorno/chargeback de um pagamento que já tinha sido aprovado. */
+export function refundStatus(mp: string): 'refunded' | 'charged_back' | null {
+  if (mp === 'refunded') return 'refunded';
+  if (mp === 'charged_back') return 'charged_back';
+  return null;
+}
+
+/** Cartão aguardando análise antifraude (o pedido vira "em análise"). */
+export const cardInReview = (p: { payment_type_id?: string; status?: string }) =>
+  ['credit_card', 'debit_card', 'prepaid_card'].includes(String(p.payment_type_id))
+  && ['in_process', 'pending', 'authorized'].includes(String(p.status));
+
+/**
+ * Prazo que vai para o Mercado Pago: o da configuração MENOS a margem, para o
+ * Mercado Pago vencer antes de nós e pagamento tardio ficar quase impossível.
+ * Nunca menos de 5 min.
+ */
+export const providerTtlSeconds = (ttl: number, margin: number) => Math.max(300, ttl - margin);
+
 /**
  * Motivo de recusa do cartão (status_detail) → mensagem para quem está pagando.
  * O que não estiver aqui cai na genérica: nunca mostrar o código cru.

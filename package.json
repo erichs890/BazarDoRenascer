@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview --port 4173",
     "test": "node --test src/lib/*.test.js supabase/functions/_shared/*.test.ts",
-    "deploy:pagamentos": "npx supabase functions deploy mp-checkout && npx supabase functions deploy mp-pix && npx supabase functions deploy mp-card && npx supabase functions deploy mp-webhook --no-verify-jwt"
+    "test:db": "node database/tests/nucleo.test.mjs",
+    "deploy:pagamentos": "npx supabase functions deploy mp-checkout && npx supabase functions deploy mp-pix && npx supabase functions deploy mp-card && npx supabase functions deploy mp-webhook --no-verify-jwt && npx supabase functions deploy mp-outbox --no-verify-jwt"
   },
   "dependencies": {
     "@fontsource-variable/fraunces": "^5.2.5",
@@ -22,6 +23,7 @@
     "react-router-dom": "^7.1.1"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.0",
     "@vitejs/plugin-react": "^4.3.4",
     "vite": "^6.0.7",
     "vite-plugin-pwa": "^0.21.1"

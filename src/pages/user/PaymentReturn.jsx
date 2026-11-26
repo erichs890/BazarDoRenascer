@@ -17,15 +17,19 @@ const UUID = /^[0-9a-f-]{36}$/i;
 export default function PaymentReturn() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const { orderSummary, refresh } = useApp();
+  const { orderSummary, refresh, myOrders } = useApp();
   const kind = params.get('kind') === 'donation' ? 'donation' : 'purchase';
   const id = params.get('id') || '';
   const mpStatus = params.get('collection_status') || params.get('status') || '';
   const [order, setOrder] = useState(undefined); // undefined = carregando, null = não achou
   const [timedOut, setTimedOut] = useState(false);
 
-  let retryUrl = null;
-  try { retryUrl = sessionStorage.getItem(`mp-checkout:${id}`); } catch { /* aba privada */ }
+  // Link para tentar de novo: o salvo no banco (vale em qualquer aparelho) ou, se
+  // o banco ainda não tem, o desta aba.
+  let retryUrl = myOrders.find((o) => o.id === id)?.checkout_url ?? null;
+  if (!retryUrl) {
+    try { retryUrl = sessionStorage.getItem(`mp-checkout:${id}`); } catch { /* aba privada */ }
+  }
 
   useEffect(() => {
     if (!UUID.test(id)) return undefined;

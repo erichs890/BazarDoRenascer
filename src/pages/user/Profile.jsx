@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { PackageCheck, Heart, LogOut } from 'lucide-react';
+import { PackageCheck, Heart, LogOut, Users } from 'lucide-react';
+import ReservationActions from '../../components/ReservationActions';
 import { useApp } from '../../store/AppContext';
 import { Screen } from '../../components/AppShell';
 import { Button, Field, KRow, Price, Rise, toast } from '../../components/ui';
@@ -26,7 +27,7 @@ function HistoryItem({ icon: Icon, accent, title, meta, amount, status }) {
 }
 
 export default function Profile() {
-  const { user, updateUser, sales, donations, logout } = useApp();
+  const { user, updateUser, sales, donations, logout, myReservations, myWaitlist, products } = useApp();
   const [editing, setEditing] = useState(false);
   const [f, setF] = useState({ name: user.name, phone: user.phone });
 
@@ -76,6 +77,50 @@ export default function Profile() {
             )}
           </div>
         </Rise>
+
+        {!admin && (myReservations.length > 0 || myWaitlist.length > 0) && (
+          <Rise i={1}>
+            <div className="card">
+              {myReservations.length > 0 && (
+                <>
+                  <h2 className="t-subtitle">Minhas reservas</h2>
+                  {myReservations.map((r) => {
+                    const p = products.find((x) => x.id === r.product_id);
+                    return p && (
+                      <div key={r.id} className="hist">
+                        <Link className="item" to={`/produto/${p.id}`}>
+                          <img className="item__thumb" src={p.image} alt="" loading="lazy" width="48" height="48" />
+                          <span className="item__body"><strong>{p.name}</strong></span>
+                          <Price value={p.price} />
+                        </Link>
+                        <ReservationActions product={p} compact />
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+              {myWaitlist.length > 0 && (
+                <>
+                  <h2 className={`t-subtitle ${myReservations.length ? 'mt-4' : ''}`}>Minhas filas</h2>
+                  {myWaitlist.map((w) => {
+                    const p = products.find((x) => x.id === w.product_id);
+                    return p && (
+                      <Link key={w.product_id} className="item hist" to={`/produto/${p.id}`}>
+                        <span className="item__icon"><Users size={18} aria-hidden="true" /></span>
+                        <span className="item__body">
+                          <strong>{p.name}</strong>
+                          <span className="t-muted t-sm">
+                            {w.status === 'offered' ? 'Chegou a sua vez — toque para aceitar' : `Você é o ${w.queue_position}º da fila`}
+                          </span>
+                        </span>
+                      </Link>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+          </Rise>
+        )}
 
         {!admin && (<>
         <Rise i={1}>

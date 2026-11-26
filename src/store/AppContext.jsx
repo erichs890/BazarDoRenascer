@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   supabase, fromDbProduct, toDbProduct, fromDbSale, fromDbDonation, isSold,
 } from '../lib/supabase';
@@ -8,8 +8,8 @@ const Ctx = createContext(null);
 const CART_KEY = 'bazar:cart';
 const SNAP_KEY = 'bazar:catalogo';
 
-// O carrinho vive só no navegador (o banco não tem cart_items) — mas precisa
-// sobreviver a um reload, senão o PWA parece que "perdeu" a compra.
+// Visitante: o carrinho vive no navegador. Logado: o carrinho é do servidor
+// (cart_items) e o localStorage vira só um espelho para abrir offline.
 const readLocal = (key, fallback) => {
   try {
     const raw = localStorage.getItem(key);
@@ -20,15 +20,28 @@ const writeLocal = (key, value) => {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* cota/aba privada */ }
 };
 
+/** Mensagem útil de erro HTTP de Edge Function (vem no corpo, não no error.message). */
+async function functionError(error) {
+  let message;
+  try { message = (await error.context.json()).error; } catch { /* rede, CORS */ }
+  return message ? { message } : error;
+}
+
 export function AppProvider({ children }) {
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
   const [address, setAddress] = useState(null);
   // Snapshot do catálogo: é o que faz a vitrine abrir offline.
-  const [products, setProducts] = useState(() => readLocal(SNAP_KEY, []));
+  const [products, setProducts] = useState(() => readLocal(SNAP_KEY, []).map((p) => (p.state ? p : fromDbProduct(p))));
   const [sales, setSales] = useState([]);
   const [donations, setDonations] = useState([]);
   const [cart, setCart] = useState(() => readLocal(CART_KEY, []));
+  // Modelo novo (etapa 4): reservas, pedidos em andamento, filas e avisos — só os MEUS.
+  const [myReservations, setMyReservations] = useState([]);
+  const [myOrders, setMyOrders] = useState([]);
+  const [myWaitlist, setMyWaitlist] = useState([]);
+  const [notifications, setNotifications] = useState([]);
+  const [cartNotice, setCartNotice] = useState('');
   const [booting, setBooting] = useState(true);
   const [loadingProducts, setLoadingProducts] = useState(true);
 
@@ -54,6 +67,8 @@ export function AppProvider({ children }) {
     return () => { clearTimeout(bail); sub.subscription.unsubscribe(); };
   }, []);
 
+  const userId = session?.user?.id ?? null;
+
   /* --------------------------------------------------------------- catálogo */
   const loadProducts = useCallback(async () => {
     setLoadingProducts(true);
@@ -68,19 +83,16 @@ export function AppProvider({ children }) {
 
   useEffect(() => { loadProducts(); }, [loadProducts]);
 
-  // O carrinho só esvazia quando a venda CONFIRMA: peça vendida sai dele sozinha
-  // (qualquer que seja o caminho — Pix, cartão, volta do Mercado Pago, outro
-  // aparelho). Peça só reservada fica: se o pagamento não sair, dá para tentar
-  // de novo sem montar o carrinho outra vez.
+  // Visitante: peça vendida sai do carrinho local. (Logado, o próprio banco
+  // tira a peça vendida de todos os carrinhos.)
   useEffect(() => {
+    if (userId) return;
     const sold = new Set(products.filter(isSold).map((p) => p.id));
     if (!sold.size) return;
     setCart((c) => (c.some((id) => sold.has(id)) ? c.filter((id) => !sold.has(id)) : c));
-  }, [products]);
+  }, [products, userId]);
 
   /* ------------------------------------------- dados que dependem de login */
-  const userId = session?.user?.id ?? null;
-
   const loadPrivate = useCallback(async () => {
     if (!userId) { setProfile(null); setAddress(null); setSales([]); setDonations([]); return; }
     // As policies já filtram: usuário comum recebe só o próprio histórico,
@@ -99,6 +111,84 @@ export function AppProvider({ children }) {
 
   useEffect(() => { loadPrivate(); }, [loadPrivate]);
 
+  /**
+   * Minhas reservas, pedidos em andamento, filas, avisos e carrinho do
+   * servidor. Filtra por user_id explicitamente: para o admin, o RLS libera
+   * tudo, mas aqui só interessa o que é dele.
+   */
+  const loadMine = useCallback(async () => {
+    if (!userId) {
+      setMyReservations([]); setMyOrders([]); setMyWaitlist([]); setNotifications([]);
+      return;
+    }
+    const [r, o, w, n, c] = await Promise.all([
+      supabase.from('reservations').select('id, product_id, order_id, phase, expires_at')
+        .eq('user_id', userId).eq('status', 'active'),
+      supabase.from('orders').select('id, kind, status, payment_method, amount, expires_at, pix_code, checkout_url, created_at')
+        .eq('user_id', userId).in('status', ['awaiting_payment', 'in_review']).order('created_at', { ascending: false }),
+      supabase.rpc('my_waitlist'),
+      supabase.from('notifications').select('*').eq('user_id', userId).is('read_at', null)
+        .order('created_at', { ascending: false }).limit(20),
+      supabase.from('cart_items').select('product_id').eq('user_id', userId).order('added_at'),
+    ]);
+    // Tabela/função ausente (banco antes da 010/030): segue no modo antigo.
+    if (!r.error) setMyReservations(r.data);
+    if (!o.error) setMyOrders(o.data.map((x) => ({ ...x, amount: Number(x.amount) })));
+    if (!w.error) setMyWaitlist(w.data);
+    if (!n.error) setNotifications(n.data);
+    if (!c.error) setCart(c.data.map((x) => x.product_id));
+  }, [userId]);
+
+  // Ao entrar: o carrinho do visitante é mesclado no do servidor (uma vez por login).
+  const mergedFor = useRef(null);
+  useEffect(() => {
+    if (!userId || mergedFor.current === userId) { loadMine(); return; }
+    mergedFor.current = userId;
+    (async () => {
+      const local = readLocal(CART_KEY, []);
+      if (local.length) {
+        const { data, error } = await supabase.rpc('cart_merge', { p_products: local });
+        const gone = (data?.skipped || []).filter((x) => x.reason !== 'limit').length;
+        if (!error && gone) {
+          setCartNotice(gone === 1
+            ? 'Uma peça do seu carrinho já foi vendida e saiu dele.'
+            : `${gone} peças do seu carrinho já foram vendidas e saíram dele.`);
+        }
+      }
+      await loadMine();
+    })();
+  }, [userId, loadMine]);
+
+  /* --------------------------------------------------------------- Realtime */
+  // Vitrine: qualquer mudança de peça chega na hora (reservada, vendida, fila).
+  // Logado: minhas reservas, pedidos, filas, avisos e carrinho também.
+  const mineTimer = useRef(null);
+  useEffect(() => {
+    const reloadMine = () => {
+      clearTimeout(mineTimer.current);
+      mineTimer.current = setTimeout(() => { loadMine(); loadPrivate(); }, 300);
+    };
+    const ch = supabase.channel(`bazar-${userId ?? 'anon'}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, ({ eventType, new: row, old }) => {
+        setProducts((list) => {
+          if (eventType === 'DELETE') return list.filter((p) => p.id !== old.id);
+          const p = fromDbProduct(row);
+          const i = list.findIndex((x) => x.id === p.id);
+          if (i < 0) return [p, ...list];
+          const copy = list.slice();
+          copy[i] = p;
+          return copy;
+        });
+      });
+    if (userId) {
+      for (const table of ['reservations', 'orders', 'waitlist', 'cart_items', 'notifications']) {
+        ch.on('postgres_changes', { event: '*', schema: 'public', table, filter: `user_id=eq.${userId}` }, reloadMine);
+      }
+    }
+    ch.subscribe();
+    return () => { clearTimeout(mineTimer.current); supabase.removeChannel(ch); };
+  }, [userId, loadMine, loadPrivate]);
+
   /* ------------------------------------------------------------------ auth */
   const signIn = async (email, password) => {
     const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
@@ -116,6 +206,7 @@ export function AppProvider({ children }) {
 
   const signOut = async () => {
     await supabase.auth.signOut();
+    mergedFor.current = null;
     setCart([]);
   };
 
@@ -171,20 +262,87 @@ export function AppProvider({ children }) {
     return error;
   };
 
-  /* -------------------------------------------------------------- compra */
-  const toggleCart = (id) =>
-    setCart((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
+  /* ----------------------------------------------- reservas: visão por peça */
+  const reservationByProduct = useMemo(
+    () => Object.fromEntries(myReservations.map((r) => [r.product_id, r])),
+    [myReservations],
+  );
+  const waitlistByProduct = useMemo(
+    () => Object.fromEntries(myWaitlist.map((w) => [w.product_id, w])),
+    [myWaitlist],
+  );
 
+  /**
+   * Como ESTA pessoa vê a peça:
+   *   available · mine (reservada para mim: pagando ou escolhendo a forma) ·
+   *   offer (oferta da fila para mim) · held (reservada por outra pessoa) ·
+   *   sold · withdrawn
+   */
+  const productView = useCallback((p) => {
+    if (!p) return { kind: 'missing' };
+    if (p.state === 'sold' || p.state === 'withdrawn') return { kind: p.state };
+    if (p.state === 'available') return { kind: 'available' };
+    const r = reservationByProduct[p.id];
+    if (r?.phase === 'offer') return { kind: 'offer', reservation: r };
+    if (r) {
+      const order = r.order_id ? myOrders.find((o) => o.id === r.order_id) : null;
+      return { kind: 'mine', reservation: r, order };
+    }
+    const w = waitlistByProduct[p.id];
+    return { kind: 'held', position: w?.queue_position ?? null, inQueue: !!w };
+  }, [reservationByProduct, waitlistByProduct, myOrders]);
+
+  /** Pode entrar num pedido novo: disponível, ou já reservada para mim sem pedido. */
+  const isBuyable = useCallback((p) => {
+    if (!p) return false;
+    if (p.state === 'available') return true;
+    const r = reservationByProduct[p.id];
+    return p.state === 'held' && r?.phase === 'checkout' && !r.order_id;
+  }, [reservationByProduct]);
+
+  const cartItems = useMemo(() => products.filter((p) => cart.includes(p.id)), [products, cart]);
+  const buyableItems = useMemo(() => cartItems.filter(isBuyable), [cartItems, isBuyable]);
+
+  /* -------------------------------------------------------------- carrinho */
+  const toggleCart = async (id) => {
+    const had = cart.includes(id);
+    setCart((c) => (had ? c.filter((x) => x !== id) : [...c, id]));
+    if (!userId) return null;
+    const { error } = await supabase.rpc(had ? 'cart_remove' : 'cart_add', { p_product: id });
+    if (error) setCart((c) => (had ? [...c, id] : c.filter((x) => x !== id)));
+    return error;
+  };
+
+  /* ------------------------------------------------------- fila e reservas */
+  const after = async (promise) => {
+    const { data, error } = await promise;
+    await Promise.all([loadMine(), loadProducts()]);
+    return { data, error };
+  };
+  const joinWaitlist = (id) => after(supabase.rpc('waitlist_join', { p_product: id }));
+  const leaveWaitlist = (id) => after(supabase.rpc('waitlist_leave', { p_product: id }));
+  const acceptOffer = (id) => after(supabase.rpc('accept_offer', { p_product: id }));
+  const declineOffer = (id) => after(supabase.rpc('decline_offer', { p_product: id }));
+  const releaseReservation = (id) => after(supabase.rpc('release_my_reservation', { p_product: id }));
+  /** keep = true: troca a forma de pagamento sem soltar as peças. */
+  const cancelOrder = (orderId, keep = false) =>
+    after(supabase.rpc('cancel_my_order', { p_order: orderId, p_keep: keep }));
+  const markNotificationsRead = async (ids = null) => {
+    await supabase.rpc('mark_notifications_read', { p_ids: ids });
+    setNotifications((n) => (ids ? n.filter((x) => !ids.includes(x.id)) : []));
+  };
+
+  /* -------------------------------------------------------------- compra */
   /** Escrita em sales só acontece dentro da RPC — o cliente não insere venda. */
   const checkout = async (payment) => {
-    const items = products.filter((p) => cart.includes(p.id) && p.status === 'available');
+    const items = buyableItems;
     const { data: orderId, error } = await supabase.rpc('checkout', {
       product_ids: items.map((p) => p.id),
       payment,
     });
     if (error) return { error };
-    setCart([]);
-    await Promise.all([loadProducts(), loadPrivate()]);
+    if (!userId) setCart([]);
+    await Promise.all([loadProducts(), loadPrivate(), loadMine()]);
     return {
       result: {
         id: orderId,
@@ -211,7 +369,7 @@ export function AppProvider({ children }) {
    * devolve — o número do cartão nunca chega aqui.
    */
   const gatewayCharge = async (kind, amount, card) => {
-    const items = products.filter((p) => cart.includes(p.id) && p.status === 'available');
+    const items = buyableItems;
     const body = kind === 'purchase'
       ? { kind, productIds: items.map((p) => p.id) }
       : { kind, amount };
@@ -219,16 +377,13 @@ export function AppProvider({ children }) {
     const payment = card ? 'Cartão de crédito' : 'Pix';
     const { data, error } = await supabase.functions.invoke(card ? 'mp-card' : 'mp-pix', { body });
     if (error) {
-      // Erro HTTP da função: a mensagem útil vem no corpo, não no error.message.
-      let message;
-      try { message = (await error.context.json()).error; } catch { /* rede, CORS */ }
       // Cartão recusado devolve as peças: atualiza a vitrine, mantém o carrinho.
-      if (card) await loadProducts();
-      return { error: message ? { message } : error };
+      await Promise.all([loadProducts(), loadMine()]);
+      return { error: await functionError(error) };
     }
     // Sem esvaziar o carrinho: a peça agora está reservada e só sai dele
-    // quando o pagamento confirmar (ver o efeito que limpa vendidas).
-    await Promise.all([loadProducts(), loadPrivate()]);
+    // quando o pagamento confirmar (o banco tira a peça vendida dos carrinhos).
+    await Promise.all([loadProducts(), loadPrivate(), loadMine()]);
     return {
       charge: data,
       result: {
@@ -247,23 +402,18 @@ export function AppProvider({ children }) {
 
   /**
    * Checkout Pro: cria o pedido e a página de pagamento no Mercado Pago.
-   * Devolve o link; quem chama redireciona. O link fica guardado na aba para
-   * "tentar de novo" depois de uma recusa (a página do Mercado Pago vale 1 h).
+   * Devolve o link; quem chama redireciona. O link também fica salvo no banco
+   * (orders.checkout_url) para "continuar pagamento" de qualquer aparelho.
    */
   const proCharge = async (kind, amount, payment) => {
-    const items = products.filter((p) => cart.includes(p.id) && p.status === 'available');
+    const items = buyableItems;
     const body = kind === 'purchase'
       ? { kind, productIds: items.map((p) => p.id) }
       : { kind, amount };
     Object.assign(body, { payment, returnUrl: window.location.origin });
     const { data, error } = await supabase.functions.invoke('mp-checkout', { body });
-    if (error) {
-      let message;
-      try { message = (await error.context.json()).error; } catch { /* rede, CORS */ }
-      return { error: message ? { message } : error };
-    }
+    if (error) return { error: await functionError(error) };
     try { sessionStorage.setItem(`mp-checkout:${data.id}`, data.init_point); } catch { /* aba privada */ }
-    // Carrinho fica como está: sai dele só o que for confirmado como vendido.
     return { charge: data };
   };
 
@@ -307,13 +457,18 @@ export function AppProvider({ children }) {
     booting, loadingProducts,
     user: profile ? { ...profile, address } : null,
     products, sales, donations, cart, address,
+    cartItems, buyableItems, cartNotice, clearCartNotice: () => setCartNotice(''),
+    myReservations, myOrders, myWaitlist, notifications,
+    productView, isBuyable,
     signIn, signUp, signOut, logout: signOut,
     updateUser, saveAddress,
     uploadPhoto, addProduct, updateProduct, removeProduct,
     toggleCart, checkout, donate, pixCharge, cardCharge, proCharge, orderSummary, paymentStatus, resolvePayment,
-    refresh: () => Promise.all([loadProducts(), loadPrivate()]),
+    joinWaitlist, leaveWaitlist, acceptOffer, declineOffer, releaseReservation, cancelOrder, markNotificationsRead,
+    refresh: () => Promise.all([loadProducts(), loadPrivate(), loadMine()]),
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [booting, loadingProducts, profile, address, products, sales, donations, cart, userId]);
+  }), [booting, loadingProducts, profile, address, products, sales, donations, cart, userId,
+    cartItems, buyableItems, cartNotice, myReservations, myOrders, myWaitlist, notifications, productView, isBuyable]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   toReference, parseReference, mapStatus, expirationDate,
   signatureManifest, parseSignature, hmacHex, validSignature, cardRejection,
-  excludedTypes, holdUntil,
+  excludedTypes, holdUntil, refundStatus, cardInReview, providerTtlSeconds,
 } from './mercadopago.ts';
 
 const ID = '3f2b8c1e-6a4d-4e2f-9b7a-1c2d3e4f5a6b';
@@ -85,4 +85,23 @@ test('pagamento em andamento segura o pedido até o vencimento + folga', () => {
   assert.equal(holdUntil({ payment_type_id: 'ticket', date_of_expiration: exp }), '2026-11-14T12:00:00.000Z');
   const now = Date.parse('2026-11-08T00:00:00Z');
   assert.equal(holdUntil({ payment_type_id: 'credit_card' }, now), '2026-11-11T00:00:00.000Z');
+});
+
+test('estorno e chargeback são reconhecidos', () => {
+  assert.equal(refundStatus('refunded'), 'refunded');
+  assert.equal(refundStatus('charged_back'), 'charged_back');
+  assert.equal(refundStatus('approved'), null);
+  assert.equal(refundStatus('in_mediation'), null);
+});
+
+test('cartão em análise', () => {
+  assert.equal(cardInReview({ payment_type_id: 'credit_card', status: 'in_process' }), true);
+  assert.equal(cardInReview({ payment_type_id: 'credit_card', status: 'approved' }), false);
+  assert.equal(cardInReview({ payment_type_id: 'bank_transfer', status: 'pending' }), false); // Pix aguardando
+  assert.equal(cardInReview({ payment_type_id: 'ticket', status: 'pending' }), false);       // boleto
+});
+
+test('Mercado Pago vence antes de nós, nunca menos de 5 min', () => {
+  assert.equal(providerTtlSeconds(1800, 120), 1680);
+  assert.equal(providerTtlSeconds(200, 120), 300);
 });

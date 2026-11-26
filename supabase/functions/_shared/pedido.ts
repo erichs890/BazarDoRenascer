@@ -24,8 +24,36 @@ export type Pedido = {
   admin: SupabaseClient;
   url: string;
   /** Cancela o pedido e devolve as peças — para quando a cobrança não sai. */
-  desfaz: () => PromiseLike<unknown>;
+  desfaz: () => Promise<boolean>;
+  /** Grava o id do pagamento/preferência no pedido. false = não conseguiu. */
+  vincula: (providerRef: string) => Promise<boolean>;
+  /** Guarda link do Checkout Pro / código do Pix para retomar de qualquer aparelho. */
+  detalhes: (d: { checkoutUrl?: string | null; pixCode?: string | null }) => Promise<boolean>;
+  /** Cartão em análise antifraude: o pedido vira "em análise" até `until`. */
+  emAnalise: (until: string) => Promise<boolean>;
+  /** Prazos da configuração do bazar, em segundos (shop_settings). */
+  ttls: Ttls;
 };
+
+export type Ttls = { pix: number; pro: number; card_review: number; margin: number; boleto_days: number };
+// Se a configuração não puder ser lida, os mesmos padrões aprovados (D2).
+const TTLS_PADRAO: Ttls = { pix: 1800, pro: 3600, card_review: 259200, margin: 120, boleto_days: 3 };
+
+/**
+ * Chamada ao banco com uma segunda tentativa. As duas operações que usam isto
+ * (vincular o pagamento e desfazer o pedido) são idempotentes, então repetir é
+ * seguro — e deixar de gravar qualquer uma delas prende a peça.
+ */
+async function tenta(nome: string, ref: string, fn: () => PromiseLike<{ error: { message: string } | null }>) {
+  for (let i = 1; i <= 2; i++) {
+    const { error } = await fn();
+    if (!error) return true;
+    console.error(`${nome} falhou (tentativa ${i})`, ref, error.message);
+    if (i === 1) await new Promise((r) => setTimeout(r, 400));
+  }
+  console.error(`ATENÇÃO ${nome} não gravou: pedido ${ref} precisa de conferência no painel`);
+  return false;
+}
 
 export async function criaPedido(req: Request, payment: 'Pix' | 'Cartão de crédito' | 'Boleto'): Promise<Pedido | Response> {
   const url = Deno.env.get('SUPABASE_URL')!;
@@ -58,9 +86,21 @@ export async function criaPedido(req: Request, payment: 'Pix' | 'Cartão de cré
     return json({ error: 'Requisição inválida' }, 400);
   }
 
-  const desfaz = () => admin.rpc('gateway_settle', {
+  const desfaz = () => tenta('desfazer pedido', ref, () => admin.rpc('gateway_settle', {
     p_kind: kind, p_ref: ref, p_provider_ref: null, p_status: 'cancelled', p_amount: null,
-  });
+  }));
+  const vincula = (providerRef: string) => tenta('gateway_attach', ref, () => admin.rpc('gateway_attach', {
+    p_kind: kind, p_ref: ref, p_provider_ref: providerRef,
+  }));
+  // Os dois abaixo não prendem peça se falharem (só perdem a retomada / o
+  // prazo maior), então não desfazem nada: só tentam duas vezes e registram.
+  const detalhes = (d: { checkoutUrl?: string | null; pixCode?: string | null }) =>
+    tenta('gateway_details', ref, () => admin.rpc('gateway_details', {
+      p_kind: kind, p_ref: ref, p_checkout_url: d.checkoutUrl ?? null, p_pix_code: d.pixCode ?? null,
+    }));
+  const emAnalise = (until: string) => tenta('gateway_review', ref, () => admin.rpc('gateway_review', {
+    p_kind: kind, p_ref: ref, p_until: until,
+  }));
 
   const { data: amount } = await admin.rpc('gateway_amount', { p_kind: kind, p_ref: ref });
   if (!(Number(amount) > 0)) {
@@ -68,5 +108,12 @@ export async function criaPedido(req: Request, payment: 'Pix' | 'Cartão de cré
     return json({ error: 'Não foi possível calcular o valor do pedido.' }, 500);
   }
 
-  return { kind, ref, amount: Number(amount), email: auth.user.email, body, admin, url, desfaz };
+  const { data: ttlData, error: ttlError } = await admin.rpc('gateway_ttls');
+  if (ttlError) console.error('gateway_ttls falhou — usando prazos padrão', ttlError.message);
+  const ttls: Ttls = { ...TTLS_PADRAO, ...(ttlData ?? {}) };
+
+  return {
+    kind, ref, amount: Number(amount), email: auth.user.email, body, admin, url,
+    desfaz, vincula, detalhes, emAnalise, ttls,
+  };
 }

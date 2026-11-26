@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 import { Screen } from '../../components/AppShell';
-import { Button, KRow, Price, Rise } from '../../components/ui';
+import { Button, KRow, Price, Rise, Countdown } from '../../components/ui';
 import PaymentPicker from '../../components/PaymentPicker';
 import { money } from '../../lib/format';
 import { formatAddress } from './Address';
@@ -10,11 +10,16 @@ import { GATEWAY } from '../../lib/gateway';
 
 export default function Checkout() {
   const navigate = useNavigate();
-  const { user, products, cart } = useApp();
+  const { user, buyableItems: items, productView } = useApp();
   const [payment, setPayment] = useState('Pix');
 
-  const items = products.filter((p) => cart.includes(p.id) && p.status === 'available');
   const total = items.reduce((a, p) => a + p.price, 0);
+  // Peças já reservadas para mim (oferta aceita, troca de forma de pagamento):
+  // o prazo é curto, então ele fica à vista.
+  const holdUntil = items
+    .map((p) => productView(p).reservation?.expires_at)
+    .filter(Boolean)
+    .sort()[0];
 
   // Carrinho esvaziado noutra aba (ou link direto): não deixa um checkout vazio de pé.
   if (!items.length) return <Navigate to="/carrinho" replace />;
@@ -29,6 +34,11 @@ export default function Checkout() {
           ))}
           <hr className="divider" />
           <KRow label="Total" value={<Price value={total} />} total />
+          {holdUntil && (
+            <p className="t-muted t-sm mt-2">
+              Reservada para você por mais <strong><Countdown until={holdUntil} /></strong>. Escolha a forma de pagamento.
+            </p>
+          )}
         </div>
       </Rise>
 
