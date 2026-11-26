@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  supabase, fromDbProduct, toDbProduct, fromDbSale, fromDbDonation, isSold,
+  supabase, fromDbProduct, toDbProduct, fromDbSale, fromDbDonation, isSold, friendlyError,
 } from '../lib/supabase';
+import { toast } from '../components/ui';
 import { prepararFoto } from '../lib/image';
 
 const Ctx = createContext(null);
@@ -44,6 +45,8 @@ export function AppProvider({ children }) {
   const [cartNotice, setCartNotice] = useState('');
   const [booting, setBooting] = useState(true);
   const [loadingProducts, setLoadingProducts] = useState(true);
+  // true quando o banco tem o carrinho no servidor (030-rpcs.sql aplicada).
+  const serverCart = useRef(false);
 
   useEffect(() => writeLocal(CART_KEY, cart), [cart]);
 
@@ -86,7 +89,7 @@ export function AppProvider({ children }) {
   // Visitante: peça vendida sai do carrinho local. (Logado, o próprio banco
   // tira a peça vendida de todos os carrinhos.)
   useEffect(() => {
-    if (userId) return;
+    if (userId && serverCart.current) return;
     const sold = new Set(products.filter(isSold).map((p) => p.id));
     if (!sold.size) return;
     setCart((c) => (c.some((id) => sold.has(id)) ? c.filter((id) => !sold.has(id)) : c));
@@ -136,7 +139,10 @@ export function AppProvider({ children }) {
     if (!o.error) setMyOrders(o.data.map((x) => ({ ...x, amount: Number(x.amount) })));
     if (!w.error) setMyWaitlist(w.data);
     if (!n.error) setNotifications(n.data);
-    if (!c.error) setCart(c.data.map((x) => x.product_id));
+    // Só usa o carrinho do servidor se o banco tiver a 030 (cart_add); senão o
+    // carrinho do navegador continua valendo, como antes da reestruturação.
+    serverCart.current = !c.error && !w.error;
+    if (serverCart.current) setCart(c.data.map((x) => x.product_id));
   }, [userId]);
 
   // Ao entrar: o carrinho do visitante é mesclado no do servidor (uma vez por login).
@@ -307,9 +313,13 @@ export function AppProvider({ children }) {
   const toggleCart = async (id) => {
     const had = cart.includes(id);
     setCart((c) => (had ? c.filter((x) => x !== id) : [...c, id]));
-    if (!userId) return null;
+    if (!userId || !serverCart.current) return null;
     const { error } = await supabase.rpc(had ? 'cart_remove' : 'cart_add', { p_product: id });
-    if (error) setCart((c) => (had ? [...c, id] : c.filter((x) => x !== id)));
+    if (!error) return null;
+    // Banco sem a 030 (função não existe): segue com o carrinho no navegador.
+    if (error.code === 'PGRST202') { serverCart.current = false; return null; }
+    setCart((c) => (had ? [...c, id] : c.filter((x) => x !== id)));
+    toast(friendlyError(error));
     return error;
   };
 
